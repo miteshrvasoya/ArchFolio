@@ -184,6 +184,68 @@ $('vtools').addEventListener('click', async (e) => {
   }
 });
 
+/* ---------- walkthrough ---------- */
+const FLOOR_NAMES = ['Ground', 'First', 'Second', 'Third'];
+let walkRoomsKey = '', helpTimer = 0, wasWalking = false;
+function walkChanged(st) {
+  const box = $('walk');
+  box.hidden = !st.active;
+  $('stage').classList.toggle('is-walking', st.active);
+  document.body.classList.toggle('is-walking', st.active);
+  document.querySelectorAll('#vtools [data-view]').forEach((b) => b.setAttribute('aria-pressed', String(st.active && b.dataset.view === 'eye')));
+  if (!st.active) { wasWalking = false; return; }
+  if (!wasWalking) {
+    wasWalking = true;
+    showHelp(true);
+    clearTimeout(helpTimer);
+    helpTimer = setTimeout(() => showHelp(false), 12000);
+    requestAnimationFrame(() => viewer && viewer.walk.refreshMap());
+  }
+  // room list
+  const rooms = viewer.walk.rooms();
+  const key = rooms.map((r) => `${r.i}:${r.name}`).join('|');
+  const sel = $('walkRooms');
+  if (key !== walkRoomsKey) {
+    walkRoomsKey = key;
+    sel.innerHTML = '<option value="">Go to room…</option>' + rooms.map((r) => `<option value="${r.i}">${r.i + 1}. ${r.name} · ${r.area.toFixed(1)} m²</option>`).join('');
+  }
+  sel.value = st.room && rooms.some((r) => r.i === st.room.i) ? String(st.room.i) : '';
+  const floor = st.storeys > 1 ? ` · ${FLOOR_NAMES[st.storey] || `Level ${st.storey}`} floor` : '';
+  $('walkRoom').innerHTML = st.room
+    ? `${st.room.n}. ${st.room.name}<em>${st.room.area.toFixed(1)} m²${floor}</em>`
+    : `Outside the rooms<em>${floor ? floor.slice(3) : 'Walk back in through a door'}</em>`;
+  // floors
+  const fl = $('walkFloors');
+  fl.hidden = st.storeys < 2;
+  if (fl.childElementCount !== st.storeys) {
+    fl.innerHTML = Array.from({ length: st.storeys }, (_, k) => `<button type="button" data-v="${k}">${k === 0 ? 'G' : `F${k}`}</button>`).join('');
+  }
+  fl.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.v) === st.storey)));
+  $('walkEye').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === st.eye)));
+  $('walkLens').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === st.lens)));
+}
+function showHelp(on) {
+  $('walkHelp').hidden = !on;
+  $('walkHelpBtn').setAttribute('aria-expanded', String(on));
+  if (viewer && viewer.walk.active) requestAnimationFrame(() => viewer.walk.refreshMap());
+}
+$('walkHelpBtn').addEventListener('click', () => { clearTimeout(helpTimer); showHelp($('walkHelp').hidden); });
+$('walkRooms').addEventListener('change', (e) => { if (e.target.value !== '') { viewer.walk.goToRoom(Number(e.target.value)); e.target.blur(); } });
+$('walkPrev').addEventListener('click', () => viewer.walk.stepRoom(-1));
+$('walkNext').addEventListener('click', () => viewer.walk.stepRoom(1));
+$('walkExit').addEventListener('click', () => viewer.walk.exit());
+$('walkFloors').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) viewer.walk.setStorey(Number(b.dataset.v)); });
+$('walkEye').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) viewer.walk.setEye(b.dataset.v); });
+$('walkLens').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) viewer.walk.setLens(b.dataset.v); });
+document.querySelectorAll('.walk-pad button').forEach((b) => {
+  const on = (e) => { e.preventDefault(); b.setPointerCapture?.(e.pointerId); b.classList.add('is-on'); viewer && viewer.walk.pad(b.dataset.pad, true); };
+  const off = () => { b.classList.remove('is-on'); viewer && viewer.walk.pad(b.dataset.pad, false); };
+  b.addEventListener('pointerdown', on);
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => b.addEventListener(t, off));
+  b.addEventListener('contextmenu', (e) => e.preventDefault());
+});
+window.addEventListener('resize', () => viewer && viewer.walk.active && viewer.walk.refreshMap());
+
 /* ---------- reporting ---------- */
 const m2 = (v) => `${Math.round(v).toLocaleString('en-IN')} m²`;
 function report(st) {
@@ -272,8 +334,11 @@ async function show(source, name) {
     if (source === 'sample') { source = sample.samplePlan(); cfg.width = 12; $('rWidth').value = 12; }
     viewer = viewer || createPlanViewer($('canvas'), {
       labelsEl: $('pins'),
-      onPick: (type, st) => { report(st); say(`Opening changed to: ${type === 'opening' ? 'open passage' : type}`); }
+      onPick: (type, st) => { report(st); say(`Opening changed to: ${type === 'opening' ? 'open passage' : type}`); },
+      mapCanvas: $('walkMap'),
+      onWalk: walkChanged
     });
+    if (new URLSearchParams(location.search).has('debug')) window.planViewer = viewer;
     fileName = name;
     refreshUi();
     const st = viewer.load(source, cfg);

@@ -27,7 +27,7 @@ route accepts any share token.)
 - `public/index.html`, `public/css/style.css` — page copy and styling.
 - `public/js/scene.js` — the 3D study model on the home page.
 - Plan to 3D: `public/plan-to-3d.html`, `public/js/plan-tool.js`, `public/css/tool.css`, and the engine in
-  `public/js/plan/` (`analyse.js`, `linework.js`, `furnish.js`, `viewer.js`, `sample.js`).
+  `public/js/plan/` (`analyse.js`, `linework.js`, `furnish.js`, `viewer.js`, `walk.js` for the eye-level walkthrough, `sample.js`).
 
 ## Dashboard code
 

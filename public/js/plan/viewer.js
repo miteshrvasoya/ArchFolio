@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { OrbitControls } from '../../vendor/addons/OrbitControls.js';
 import { analysePlan, rasterise } from './analyse.js';
 import { guessRoomTypes, furnishRoom, Collector, ROOM_TYPES } from './furnish.js';
+import { createWalk } from './walk.js';
 
 const DEG = Math.PI / 180;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -128,7 +129,7 @@ const COMMON = { dark: 0x3a3f38, steel: 0xb9bdb6, ceramic: 0xf7f7f4, screen: 0x1
 /* ==========================================================================
    VIEWER
    ========================================================================== */
-export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
+export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk } = {}) {
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -152,7 +153,9 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.03;
-  scene.add(hemi, sun, sun.target);
+  // soft room light for the walkthrough: interiors under a ceiling get no sky light otherwise
+  const walkFill = new THREE.AmbientLight(0xfff4e6, 0);
+  scene.add(hemi, sun, sun.target, walkFill);
   const lamps = Array.from({ length: MAX_LIGHTS }, () => {
     const l = new THREE.PointLight(0xffc98a, 0, 9, 1.6);
     scene.add(l);
@@ -170,6 +173,9 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
   const hits = [];
   const storeyGroups = [];
   const pocheMeshes = [];
+  const ceilings = [];
+  const leaves = [];
+  let lastFurn = null;
   let labelEls = [];
   let mats = {};
   let size = 12, grow = 1, sunT = 0.35;
@@ -197,7 +203,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     const roles = {
       wall: () => lambert(C.wall, { map: F.wallMap ? tex(F.wallMap) : null }),
       floor: () => lambert(C.floorColor, { map: F.floor ? tex(F.floor) : null, vertexColors: true }),
-      slab: () => lambert(C.slab), frame: () => lambert(C.frame), leaf: () => lambert(C.leaf),
+      slab: () => lambert(C.slab), ceiling: () => lambert(F.card ? 0xfbfaf6 : 0xf7f5ef, { emissive: night ? 0x1a1610 : 0x8f8b82 }), frame: () => lambert(C.frame), leaf: () => lambert(C.leaf),
       fabric: () => lambert(C.fabric), accent: () => lambert(C.accent), wood: () => lambert(C.wood), linen: () => lambert(C.linen),
       rug: () => lambert(C.rug), cabinet: () => lambert(C.cabinet), counter: () => lambert(C.counter), dark: () => lambert(C.dark),
       steel: () => lambert(C.steel), ceramic: () => lambert(C.ceramic), screen: () => lambert(C.screen),
@@ -282,7 +288,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
   /* ---------- model ---------- */
   function build() {
     if (model) { root.remove(model); disposeTree(model); }
-    hits.length = 0; storeyGroups.length = 0; pocheMeshes.length = 0;
+    hits.length = 0; storeyGroups.length = 0; pocheMeshes.length = 0; ceilings.length = 0; leaves.length = 0;
     buildMaterials();
     const A = analysis, F = FINISHES[cfg.finish], M = mats;
     const cell = A.cell;
@@ -307,6 +313,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
       });
     }
 
+    lastFurn = elements ? furn : null;
     for (let s = 0; s < storeys; s++) {
       const g = new THREE.Group();
       g.name = `storey-${s}`;
@@ -385,6 +392,11 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
         const leaf = new THREE.Mesh(new THREE.BoxGeometry(Lw, leafH, 0.045).translate(Lw / 2, leafH / 2, 0), M.leaf);
         leaf.position.set(hx, y0 + 0.01, hz);
         leaf.rotation.y = Math.atan2(-d[1], d[0]);
+        // fully open in the walkthrough, so the leaf lies along the jamb, out of the way
+        const d90 = [sd[0], sd[1]];
+        leaf.userData.rotModel = leaf.rotation.y;
+        leaf.userData.rotWalk = Math.atan2(-d90[1], d90[0]);
+        leaves.push(leaf);
         leaf.castShadow = leaf.receiveShadow = true;
         leaf.userData.edges = true;
         g.add(leaf);
@@ -403,6 +415,12 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
         A.footRects.forEach(([x, y, w, h]) => slabs.add(X(x), X(x + w), y0 + H, y0 + H + SLAB, Z(y), Z(y + h)));
         if (top && cfg.parapet) A.ringRects.forEach(([x, y, w, h]) => walls.add(X(x), X(x + w), y0 + H + SLAB, y0 + H + SLAB + 0.9, Z(y), Z(y + h)));
       }
+
+      // ceiling: only shown in the walkthrough, so rooms read as rooms from inside
+      const ceil = new BoxBatch();
+      A.footRects.forEach(([x, y, w, h]) => ceil.add(X(x), X(x + w), y0 + H - 0.02, y0 + H - 0.004, Z(y), Z(y + h)));
+      const cm = ceil.build(M.ceiling);
+      if (cm) { cm.name = 'ceiling'; cm.visible = false; cm.userData.walkOnly = true; g.add(cm); ceilings.push(cm); }
 
       // furniture boxes
       const fb = {};
@@ -471,6 +489,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     plateTop.needsUpdate = true;
 
     applyLighting();
+    walk.invalidate();
     applyLive();
     buildLabels();
     return stats();
@@ -588,8 +607,10 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     model.traverse((o) => {
       if (!o.isMesh || !o.userData.edges || o.userData.poche) return;
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry, 25), mats.edge);
-      e.position.copy(o.position); e.rotation.copy(o.rotation); e.scale.copy(o.scale);
       e.userData.isEdge = true;
+      // door leaves turn in the walkthrough: their outline rides along as a child
+      if (o.userData.rotWalk !== undefined) { lines.push([o, e]); return; }
+      e.position.copy(o.position); e.rotation.copy(o.rotation); e.scale.copy(o.scale);
       lines.push([o.parent, e]);
     });
     lines.forEach(([p, e]) => p.add(e));
@@ -602,13 +623,22 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     return null;
   }
   function applyLive() {
-    const cut = sectionY();
+    const walking = walk.active;
+    const cut = walking ? null : sectionY();
     renderer.clippingPlanes = cut === null ? [] : [clipPlane];
     clipPlane.constant = cut === null ? 1e6 : cut;
     pocheMeshes.forEach((p) => { p.visible = cut !== null; });
+    ceilings.forEach((c) => { c.visible = walking; });
+    leaves.forEach((l) => { l.rotation.y = walking ? l.userData.rotWalk : l.userData.rotModel; });
+    walkFill.intensity = walking ? (cfg.lighting === 'night' ? 0.25 : cfg.render === 'realistic' ? 1.05 : 0.6) : 0;
+    if (model) model.traverse((o) => { if (o.name === 'person') o.visible = !walking; });
+    if (mats.wall && cfg.render !== 'blueprint') {
+      const x = cfg.xray < 1 && !walking;
+      mats.wall.transparent = x; mats.wall.opacity = x ? cfg.xray : 1; mats.wall.depthWrite = !x; mats.wall.needsUpdate = true;
+    }
     const H = cfg.wallHeight;
     storeyGroups.forEach((g, k) => { g.position.y = k * (cfg.mode === 'full' ? cfg.explode : 0); });
-    controls.autoRotate = !!cfg.autoRotate && !reduced;
+    controls.autoRotate = !!cfg.autoRotate && !reduced && !walking;
     // interior lights at night, in the storey whose floor is visible
     const night = cfg.lighting === 'night' && cfg.render === 'realistic' && cfg.mode !== 'massing';
     const k = labelStorey();
@@ -624,6 +654,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     });
   }
   function labelStorey() {
+    if (walk.active) return walk.storey;
     const storeys = cfg.mode === 'cut' ? 1 : cfg.storeys;
     const cut = sectionY();
     if (cut !== null) return clamp(Math.floor(cut / (cfg.wallHeight + SLAB)), 0, storeys - 1);
@@ -734,10 +765,28 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     return { pos: new THREE.Vector3(d * 0.55, d * 0.95 + tall * 0.3, d * 0.72), target: new THREE.Vector3(0, tall * 0.35, 0) };
   }
   function goTo(name, snap) {
+    if (name === 'eye') { grow = 1; if (model) model.scale.y = 1; walk.enter(walk.active ? walk.storey : labelStorey()); return; }
+    if (walk.active) walk.exit();
     const p = viewPose(name);
     if (snap || reduced) { camera.position.copy(p.pos); controls.target.copy(p.target); controls.update(); tween = null; return; }
     tween = { fromP: camera.position.clone(), fromT: controls.target.clone(), toP: p.pos, toT: p.target, t: 0 };
   }
+
+  /* ---------- walkthrough ---------- */
+  const walk = createWalk({
+    camera, canvas, controls, mapCanvas,
+    ctx: {
+      analysis: () => analysis,
+      cfg: () => cfg,
+      typeOf,
+      roomTypes: () => roomTypes,
+      furniture: () => lastFurn,
+      storeys: () => (cfg.mode === 'cut' ? 1 : cfg.storeys),
+      storeyBase: (k) => k * (cfg.wallHeight + SLAB) + (storeyGroups[k] ? storeyGroups[k].position.y : 0),
+      onToggle: () => { applyLive(); },
+      onChange: (st) => onWalk && onWalk(st)
+    }
+  });
 
   /* ---------- picking openings ---------- */
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -751,7 +800,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
   };
   canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
   canvas.addEventListener('pointerup', (e) => {
-    if (!down || !analysis || cfg.mode === 'massing') return;
+    if (!down || !analysis || cfg.mode === 'massing' || walk.active) return;
     const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
     down = null;
     if (moved > 5) return;
@@ -765,7 +814,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     onPick && onPick(next, st);
   });
   canvas.addEventListener('pointermove', (e) => {
-    if (e.buttons || !analysis || cfg.mode === 'massing') { canvas.style.cursor = ''; return; }
+    if (e.buttons || !analysis || cfg.mode === 'massing' || walk.active) { canvas.style.cursor = ''; return; }
     canvas.style.cursor = pick(e) >= 0 ? 'pointer' : '';
   });
 
@@ -790,16 +839,18 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     prev = now;
     if (visible && !document.hidden && model) {
       if (grow < 1) { grow = Math.min(1, grow + dt / 1.3); model.scale.y = Math.max(0.0001, 1 - Math.pow(1 - grow, 3)); }
-      if (tween) {
+      if (walk.active) { tween = null; walk.update(dt); }
+      else if (tween) {
         tween.t = Math.min(1, tween.t + dt / 0.9);
         const k = 1 - Math.pow(1 - tween.t, 3);
         camera.position.lerpVectors(tween.fromP, tween.toP, k);
         controls.target.lerpVectors(tween.fromT, tween.toT, k);
         if (tween.t >= 1) tween = null;
       }
-      controls.update();
+      if (!walk.active) controls.update();
       renderer.render(scene, camera);
-      if (labelEls.length) {
+      if (labelEls.length && walk.active) labelEls.forEach((l) => { l.el.style.opacity = 0; });
+      else if (labelEls.length) {
         const w = canvas.clientWidth, h = canvas.clientHeight;
         const ls = labelStorey();
         const ly = ls * (cfg.wallHeight + SLAB + (cfg.mode === 'full' ? cfg.explode : 0)) + 0.1;
@@ -825,6 +876,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
       cfg = { ...config };
       const a = analysePlan(src, cfg);
       if (!a) return null;
+      if (walk.active) walk.exit();
       analysis = a; source = src;
       overrides.clear();
       roomTypes = guessRoomTypes(analysis);
@@ -861,10 +913,6 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
       const relabel = config.section !== cfg.section || config.sectionHeight !== cfg.sectionHeight || config.explode !== cfg.explode;
       const reframe = config.explode !== cfg.explode && !tween;
       cfg = { ...config };
-      if (cfg.render !== 'blueprint') {
-        const x = cfg.xray < 1;
-        mats.wall.transparent = x; mats.wall.opacity = x ? cfg.xray : 1; mats.wall.depthWrite = !x; mats.wall.needsUpdate = true;
-      }
       sun.castShadow = cfg.shadows && cfg.render !== 'blueprint';
       applyLive();
       if (relabel) buildLabels();
@@ -874,6 +922,20 @@ export function createPlanViewer(canvas, { labelsEl, onPick } = {}) {
     setRoomType(i, type) { roomTypes[i] = type; return build(); },
     get roomTypes() { return roomTypes.slice(); },
     view: (name) => analysis && goTo(name),
+    walk: {
+      get active() { return walk.active; },
+      enter: () => analysis && goTo('eye'),
+      exit: () => walk.exit(),
+      rooms: () => (analysis ? walk.rooms() : []),
+      goToRoom: (i) => walk.goToRoom(i),
+      stepRoom: (d) => walk.stepRoom(d),
+      setStorey: (k) => walk.setStorey(k),
+      setEye: (n) => walk.setEye(n),
+      setLens: (n) => walk.setLens(n),
+      pad: (d, on) => walk.pad(d, on),
+      refreshMap: () => walk.refreshMap(),
+      state: () => walk.state()
+    },
     replay() { if (!reduced && model) grow = 0; },
     resetOpenings() { overrides.clear(); return analysis ? build() : null; },
     get analysis() { return analysis; },

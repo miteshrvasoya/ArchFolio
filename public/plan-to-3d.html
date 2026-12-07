@@ -37,6 +37,46 @@
     <canvas id="canvas" aria-label="3D model of the floor plan. Drag to orbit, scroll or pinch to zoom, right-drag or two fingers to pan."></canvas>
     <div class="pins" id="pins" aria-hidden="true"></div>
 
+    <!-- walkthrough overlay -->
+    <div class="walk" id="walk" hidden>
+      <span class="walk-dot" aria-hidden="true"></span>
+      <div class="walk-map">
+        <p class="walk-room" id="walkRoom" aria-live="polite">—</p>
+        <canvas id="walkMap" aria-label="Mini plan. Click a spot to walk there."></canvas>
+        <p class="walk-note">Click the mini plan to go there</p>
+      </div>
+      <div class="walk-bar" role="toolbar" aria-label="Walkthrough">
+        <div class="walk-rooms">
+          <button type="button" id="walkPrev" aria-label="Previous room">‹</button>
+          <select id="walkRooms" aria-label="Go to room"></select>
+          <button type="button" id="walkNext" aria-label="Next room">›</button>
+        </div>
+        <div class="walk-seg" id="walkFloors" role="group" aria-label="Floor"></div>
+        <div class="walk-seg" id="walkEye" role="group" aria-label="Eye height">
+          <button type="button" data-v="standing" aria-pressed="true">Standing</button>
+          <button type="button" data-v="seated" aria-pressed="false">Seated</button>
+        </div>
+        <div class="walk-seg" id="walkLens" role="group" aria-label="Lens">
+          <button type="button" data-v="normal" aria-pressed="true">Normal lens</button>
+          <button type="button" data-v="wide" aria-pressed="false">Wide lens</button>
+        </div>
+        <button type="button" id="walkHelpBtn" aria-expanded="true" aria-controls="walkHelp" aria-label="How to move">?</button>
+        <button type="button" class="walk-exit" id="walkExit">Exit walk ✕</button>
+        <p class="walk-help" id="walkHelp">
+          <span class="h-desk">Drag to look around · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrow keys to walk · scroll to step · double-click the floor to go there · <kbd>Shift</kbd> walk faster · <kbd>PgUp</kbd>/<kbd>PgDn</kbd> change floor · <kbd>Esc</kbd> exit</span>
+          <span class="h-touch">Drag to look around · use the arrows or pinch to walk · double-tap the floor to go there · tap the mini plan to jump</span>
+        </p>
+      </div>
+      <div class="walk-pad" role="group" aria-label="Move">
+        <button type="button" data-pad="turnL" aria-label="Turn left">⟲</button>
+        <button type="button" data-pad="fwd" aria-label="Walk forward">▲</button>
+        <button type="button" data-pad="turnR" aria-label="Turn right">⟳</button>
+        <button type="button" data-pad="left" aria-label="Step left">◀</button>
+        <button type="button" data-pad="back" aria-label="Walk back">▼</button>
+        <button type="button" data-pad="right" aria-label="Step right">▶</button>
+      </div>
+    </div>
+
     <section class="empty" id="empty" aria-labelledby="emptyTitle">
       <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><path d="M8 20 32 8l24 12v24L32 56 8 44Z M8 20l24 12 24-12 M32 32v24" fill="none" stroke="currentColor" stroke-width="2"/></svg>
       <h1 id="emptyTitle">Raise your plan into 3D</h1>
@@ -239,7 +279,7 @@
     <button type="button" data-view="top" title="Plan view">Plan</button>
     <button type="button" data-view="axo" title="Axonometric view">Axo</button>
     <button type="button" data-view="front" title="Front elevation">Front</button>
-    <button type="button" data-view="eye" title="Eye level inside the largest room">Eye</button>
+    <button type="button" data-view="eye" title="Walk through the rooms at eye level">Walk</button>
     <span class="sep" aria-hidden="true"></span>
     <button type="button" data-act="png" title="Download image (.png)">PNG</button>
     <button type="button" data-act="glb" title="Download 3D model (.glb)">GLB</button>
