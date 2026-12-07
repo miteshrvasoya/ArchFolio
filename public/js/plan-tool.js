@@ -1,5 +1,6 @@
 /* Plan → 3D page: settings dock, file handling, detection preview, rooms, export. */
 import { ROOM_TYPES } from './plan/furnish.js';
+import { initInterior } from './plan/interior-ui.js';
 
 const $ = (id) => document.getElementById(id);
 const status = $('status');
@@ -49,8 +50,8 @@ function change(key, value) {
   cancelAnimationFrame(raf);
   raf = requestAnimationFrame(() => {
     const k = pending; pending = 'live';
-    if (k === 'reanalyse') { report(viewer.reanalyse(cfg)); renderRooms(); }
-    else if (k === 'configure') report(viewer.configure(cfg));
+    if (k === 'reanalyse') { report(viewer.reanalyse(cfg)); renderRooms(); interior.planChanged('reanalyse'); }
+    else if (k === 'configure') { report(viewer.configure(cfg)); interior.refresh(); }
     else viewer.live(cfg);
   });
 }
@@ -137,6 +138,7 @@ function selectTab(t) {
     x.tabIndex = on ? 0 : -1;
     $(x.getAttribute('aria-controls')).hidden = !on;
   });
+  if (t.id === 'tab-design') interior.opened();
 }
 tabs.forEach((t, i) => {
   t.addEventListener('click', () => selectTab(t));
@@ -156,6 +158,15 @@ const setDock = (open) => {
 };
 dockToggle.addEventListener('click', () => setDock(dock.classList.contains('is-closed')));
 setDock(!phone());
+
+/* ---------- interior designer ---------- */
+const interior = initInterior({
+  getViewer: () => viewer,
+  getCfg: () => cfg,
+  report: (st) => st && report(st),
+  say,
+  closeDockOnPhone: () => { if (phone()) setDock(false); }
+});
 
 /* ---------- toolbar ---------- */
 const download = (blob, name) => {
@@ -318,7 +329,7 @@ function renderRooms() {
     const li = document.createElement('li');
     const opts = Object.entries(ROOM_TYPES).map(([k, v]) => `<option value="${k}"${k === types[i] ? ' selected' : ''}>${v}</option>`).join('');
     li.innerHTML = `<b>${i + 1}</b><select aria-label="Room ${i + 1} type">${opts}</select><em>${r.area.toFixed(1)} m²</em>`;
-    li.querySelector('select').addEventListener('change', (e) => report(viewer.setRoomType(i, e.target.value)));
+    li.querySelector('select').addEventListener('change', (e) => { report(viewer.setRoomType(i, e.target.value)); interior.planChanged('type'); });
     list.appendChild(li);
   });
 }
@@ -349,6 +360,7 @@ async function show(source, name) {
     refreshUi();
     report(st);
     renderRooms();
+    interior.planChanged('load');
   } catch (err) {
     console.error(err);
     say(err.message === 'nogl' ? 'This browser cannot display 3D graphics (WebGL is unavailable).' : 'Sorry — a 3D model could not be made from that file.', true);

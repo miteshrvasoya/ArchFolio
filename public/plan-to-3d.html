@@ -102,6 +102,7 @@
       <button type="button" role="tab" id="tab-model" aria-controls="panel-model" aria-selected="false" tabindex="-1">Model</button>
       <button type="button" role="tab" id="tab-elems" aria-controls="panel-elems" aria-selected="false" tabindex="-1">Elements</button>
       <button type="button" role="tab" id="tab-view" aria-controls="panel-view" aria-selected="false" tabindex="-1">View</button>
+      <button type="button" role="tab" id="tab-design" aria-controls="panel-design" aria-selected="false" tabindex="-1">Interior</button>
     </div>
 
     <!-- PLAN -->
@@ -272,7 +273,108 @@
         </div>
       </fieldset>
     </div>
+
+    <!-- INTERIOR -->
+    <div class="panel" role="tabpanel" id="panel-design" aria-labelledby="tab-design" hidden>
+      <p class="help">Designs every room from its type, size, shape and doors. Add your wishes below, or leave it to the designer. It is a rule-based designer that runs in your browser — nothing is uploaded.</p>
+      <fieldset class="group" disabled>
+        <label class="check-line"><input type="checkbox" id="iApply" checked> Show the design in the 3D model</label>
+        <div class="field">
+          <span class="field-k" id="iStyleLbl">Style</span>
+          <div class="styles" role="radiogroup" aria-labelledby="iStyleLbl" id="iStyles"></div>
+          <p class="help small" id="iStyleNote" hidden></p>
+        </div>
+        <div class="field">
+          <span class="field-k" id="iBudgetLbl">Budget</span>
+          <div class="seg" role="radiogroup" aria-labelledby="iBudgetLbl" id="iBudget">
+            <button type="button" role="radio" data-v="economy" aria-checked="false">Economy</button>
+            <button type="button" role="radio" data-v="mid" aria-checked="true">Mid-range</button>
+            <button type="button" role="radio" data-v="premium" aria-checked="false">Premium</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-k" id="iMoodLbl">Colour mood</span>
+          <div class="seg" role="radiogroup" aria-labelledby="iMoodLbl" id="iMood">
+            <button type="button" role="radio" data-v="neutral" aria-checked="true">Neutral</button>
+            <button type="button" role="radio" data-v="warm" aria-checked="false">Warm</button>
+            <button type="button" role="radio" data-v="cool" aria-checked="false">Cool</button>
+            <button type="button" role="radio" data-v="bold" aria-checked="false">Bold</button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-k" id="iHouseLbl">Who lives here</span>
+          <div class="chipset" role="group" aria-labelledby="iHouseLbl" id="iHouse"></div>
+        </div>
+        <div class="vastu">
+          <label class="check-line"><input type="checkbox" id="iVastu"> Follow Vastu guidelines</label>
+          <label class="north" id="iNorthField">North is
+            <select id="iNorth" aria-label="Which way north points on the plan">
+              <option value="up">up the plan</option><option value="right">to the right</option>
+              <option value="down">down the plan</option><option value="left">to the left</option>
+            </select>
+          </label>
+        </div>
+        <label class="field brief" for="iBrief"><span class="field-k">Your wishes (optional)</span>
+          <textarea id="iBrief" rows="3" placeholder="e.g. Japandi, lots of storage in the bedrooms, no rug in the living room, avoid red, dining table for 6, I work from home"></textarea>
+        </label>
+        <div class="chipset parsed" id="iParsed" aria-live="polite"></div>
+        <p class="help" id="iUnread" hidden></p>
+        <div class="cta tight">
+          <button type="button" class="btn primary small" id="iGenerate">Design my home</button>
+          <button type="button" class="btn small" id="iVary" disabled>Try another</button>
+        </div>
+      </fieldset>
+
+      <section class="iresult" id="iResult" hidden aria-labelledby="iResultH">
+        <h3 class="group-h" id="iResultH">The design</h3>
+        <div class="ihead">
+          <p class="istyle" id="iStyleName"></p>
+          <p class="help" id="iBlurb"></p>
+          <div class="palette" id="iPalette"></div>
+          <p class="itotal"><span>Estimated cost</span> <b id="iTotal"></b></p>
+          <p class="help" id="iAlt"></p>
+        </div>
+        <ol class="iroom-list" id="iRooms"></ol>
+        <div class="cta tight">
+          <button type="button" class="btn small" id="iDownload">Design brief (.html)</button>
+          <button type="button" class="btn small" id="iJson">Data (.json)</button>
+        </div>
+        <p class="help small">Costs are rough Indian market ranges for furniture, finishes and lighting (not civil work), for planning only.</p>
+      </section>
+
+      <h3 class="group-h">Redesign from a photo</h3>
+      <p class="help">Upload a photo of a room. The designer reads its colours and light — not the objects in it — and proposes a new design for the size you enter.</p>
+      <div class="cta tight">
+        <label class="btn small" for="iPhoto">Upload room photo</label>
+        <input type="file" id="iPhoto" accept="image/png,image/jpeg,image/webp" class="visually-hidden">
+      </div>
+    </div>
   </aside>
+
+  <!-- ================= PHOTO REDESIGN ================= -->
+  <dialog class="photo-dlg" id="photoDlg" aria-labelledby="photoH">
+    <form method="dialog" class="photo-close"><button class="btn small" aria-label="Close">Close</button></form>
+    <h2 id="photoH">Redesign from a photo</h2>
+    <div class="photo-grid">
+      <div>
+        <img id="photoImg" alt="Your room photo">
+        <p class="help" id="photoSummary"></p>
+        <div class="palette" id="photoPalette"></div>
+      </div>
+      <div class="photo-form">
+        <label class="field"><span class="field-k">Room type</span><select id="photoType"></select></label>
+        <div class="dims">
+          <label class="field"><span class="field-k">Width (m)</span><input type="number" id="photoW" min="1.2" max="15" step="0.1" value="3.6"></label>
+          <label class="field"><span class="field-k">Length (m)</span><input type="number" id="photoD" min="1.2" max="15" step="0.1" value="4.2"></label>
+        </div>
+        <label class="field"><span class="field-k">Style</span><select id="photoStyle"></select></label>
+        <label class="check-line"><input type="checkbox" id="photoKeep" checked> Keep the colours from my photo</label>
+        <label class="field brief"><span class="field-k">Wishes (optional)</span><textarea id="photoBrief" rows="2" placeholder="e.g. more storage, a reading corner, no TV"></textarea></label>
+        <button type="button" class="btn primary small" id="photoGo">Redesign this room</button>
+      </div>
+    </div>
+    <div class="photo-board" id="photoBoard" hidden></div>
+  </dialog>
 
   <!-- ================= VIEW TOOLBAR ================= -->
   <div class="vtools" id="vtools" role="toolbar" aria-label="View" hidden>

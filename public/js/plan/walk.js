@@ -54,7 +54,7 @@ export function createWalk({ camera, canvas, controls, ctx, mapCanvas }) {
     if (furn && cfg.mode !== 'massing') {
       const G = (v, c0) => v / cell + c0;
       Object.entries(furn.boxes).forEach(([role, list]) => {
-        if (role === 'rug' || role === 'lamp' || role === 'mirror') return;
+        if (['rug', 'lamp', 'mirror', 'art'].includes(role.split('@')[0])) return;
         list.forEach(([x0, x1, y0, y1, z0, z1]) => {
           if (y0 > 1.0 || y1 < 0.25) return;
           fill(Math.floor(G(x0, cx)), Math.floor(G(z0, cy)), Math.ceil(G(x1, cx)), Math.ceil(G(z1, cy)), THING);
@@ -153,14 +153,17 @@ export function createWalk({ camera, canvas, controls, ctx, mapCanvas }) {
     if (r.area < 5) {
       const area = (id) => (id ? A.rooms[id - 1].area : 0);
       const ways = A.openings.filter((op) => (op.roomA === r.id || op.roomB === r.id) && ['door', 'opening'].includes(ctx.typeOf(op)))
-        .map((op) => ({ x: W(op.x + op.w / 2), z: D(op.y + op.h / 2), other: op.roomA === r.id ? op.roomB : op.roomA }))
+        .map((op) => ({ x: W(op.x + op.w / 2), z: D(op.y + op.h / 2), dir: op.dir, other: op.roomA === r.id ? op.roomB : op.roomA }))
         .filter((d) => d.other)
         .sort((a, b) => area(b.other) - area(a.other));
       for (const d of ways) {
-        const dx = mx - d.x, dz = mz - d.z, L = Math.hypot(dx, dz) || 1;
-        for (const back of [0.9, 0.7, 0.5, 0.35]) {
+        // step back square to the wall, so the view goes straight through the doorway
+        const dx = d.dir === 'v' ? Math.sign(mx - d.x) || 1 : 0, dz = d.dir === 'v' ? 0 : Math.sign(mz - d.z) || 1, L = 1;
+        // on the threshold the open leaf is beside the camera, not in front of it
+        for (const back of [0.12, 0.25, 0.9, 0.7, 0.5, 0.35]) {
           const px = d.x - (dx / L) * back, pz = d.z - (dz / L) * back;
-          if (free(px, pz, k) && roomAt(px, pz) === d.other - 1) return { x: px, z: pz, yaw: Math.atan2(mx - px, mz - pz) };
+          const at = roomAt(px, pz);
+          if (free(px, pz, k) && (at === d.other - 1 || (back < 0.3 && at === -1))) return { x: px, z: pz, yaw: Math.atan2(dx, dz) };
         }
       }
     }
