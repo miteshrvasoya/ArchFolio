@@ -8,6 +8,7 @@ import { OrbitControls } from '../../vendor/addons/OrbitControls.js';
 import { analysePlan, rasterise } from './analyse.js';
 import { guessRoomTypes, furnishRoom, Collector, ROOM_TYPES } from './furnish.js';
 import { createWalk } from './walk.js';
+import { kelvinRgb } from './interior.js';
 
 const DEG = Math.PI / 180;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -24,7 +25,7 @@ class BoxBatch {
       corners.forEach(([x, y, z], k) => {
         this.p.push(x, y, z); this.nm.push(...normal);
         this.uv.push(k === 1 || k === 2 ? u : 0, k >= 2 ? v : 0);
-        this.c.push(tint, tint, tint);
+        if (typeof tint === 'number') this.c.push(tint, tint, tint); else this.c.push(tint[0], tint[1], tint[2]);
       });
       const b = this.v;
       (isTop ? this.top : this.side).push(b, b + 1, b + 2, b, b + 2, b + 3);
@@ -106,6 +107,56 @@ const TEX = {
       g.fillStyle = `hsl(22 ${45 + rnd() * 10}% ${60 + rnd() * 6}%)`; g.fillRect(k * 64 + 2, r * 64 + 2, 60, 60);
     }
   }, 1 / 1.2),
+  // neutral (near-white) floor textures for the interior designer: the vertex colour carries the tint
+  stoneN: () => canvasTexture(256, (g) => {
+    for (let r = 0; r < 2; r++) for (let k = 0; k < 2; k++) {
+      const l = 90 + rnd() * 7; g.fillStyle = `hsl(0 0% ${l}%)`; g.fillRect(k * 128, r * 128, 128, 128);
+      for (let n = 0; n < 160; n++) { g.fillStyle = `rgba(0,0,0,${0.02 + rnd() * 0.04})`; g.fillRect(k * 128 + rnd() * 128, r * 128 + rnd() * 128, 2, 2); }
+    }
+    g.strokeStyle = 'rgba(0,0,0,0.2)'; g.lineWidth = 1.5;
+    for (let r = 0; r < 2; r++) for (let k = 0; k < 2; k++) g.strokeRect(k * 128, r * 128, 128, 128);
+  }, 1 / 1.2),
+  tileN: () => canvasTexture(256, (g) => {
+    for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) { g.fillStyle = `hsl(0 0% ${88 + rnd() * 8}%)`; g.fillRect(k * 64, r * 64, 64, 64); }
+    g.strokeStyle = 'rgba(0,0,0,0.28)'; g.lineWidth = 2;
+    for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) g.strokeRect(k * 64, r * 64, 64, 64);
+  }, 1 / 1.2),
+  marbleN: () => canvasTexture(256, (g, s) => {
+    g.fillStyle = '#fafafa'; g.fillRect(0, 0, s, s);
+    for (let n = 0; n < 14; n++) {
+      g.strokeStyle = `rgba(90,90,90,${0.06 + rnd() * 0.14})`; g.lineWidth = 0.6 + rnd() * 1.4;
+      g.beginPath(); let x = rnd() * s, y = 0; g.moveTo(x, y);
+      while (y < s) { x += (rnd() - 0.5) * 40; y += 12 + rnd() * 20; g.lineTo(x, y); }
+      g.stroke();
+    }
+    g.strokeStyle = 'rgba(0,0,0,0.1)'; g.lineWidth = 1; g.strokeRect(0, 0, s, s); g.strokeRect(0, 0, s / 2, s);
+  }, 1 / 1.6),
+  woodN: () => canvasTexture(256, (g, s) => {
+    for (let r = 0; r < 8; r++) {
+      g.fillStyle = `hsl(0 0% ${84 + rnd() * 12}%)`; g.fillRect(0, r * 32, s, 32);
+      for (let n = 0; n < 6; n++) { g.fillStyle = 'rgba(0,0,0,0.05)'; g.fillRect(0, r * 32 + rnd() * 32, s, 1); }
+      g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(0, r * 32, s, 1.5); g.fillRect(rnd() * s, r * 32, 1.5, 32);
+    }
+  }, 1 / 1.6),
+  herringN: () => canvasTexture(256, (g, s) => {
+    g.fillStyle = '#ddd'; g.fillRect(0, 0, s, s);
+    const L = 64, T = 16;
+    for (let y = -L; y < s + L; y += T * 2) for (let x = -L; x < s + L; x += L) {
+      [[x, y, 0], [x + L / 2, y + T, 1]].forEach(([px, py, o]) => {
+        g.save(); g.translate(px, py); g.rotate(o ? -Math.PI / 4 : Math.PI / 4);
+        g.fillStyle = `hsl(0 0% ${82 + rnd() * 14}%)`; g.fillRect(0, 0, L * 0.7, T * 0.7);
+        g.strokeStyle = 'rgba(0,0,0,0.25)'; g.strokeRect(0, 0, L * 0.7, T * 0.7); g.restore();
+      });
+    }
+  }, 1 / 1.4),
+  terrazzoN: () => canvasTexture(256, (g, s) => {
+    g.fillStyle = '#f4f4f4'; g.fillRect(0, 0, s, s);
+    for (let n = 0; n < 520; n++) { const v = 40 + rnd() * 150; g.fillStyle = `rgb(${v},${v},${v})`; const r = 0.8 + rnd() * 3; g.beginPath(); g.arc(rnd() * s, rnd() * s, r, 0, 7); g.fill(); }
+  }, 1 / 1.2),
+  cementN: () => canvasTexture(256, (g, s) => {
+    g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, s, s);
+    for (let n = 0; n < 40; n++) { g.fillStyle = `rgba(0,0,0,${rnd() * 0.04})`; g.beginPath(); g.arc(rnd() * s, rnd() * s, 10 + rnd() * 40, 0, 7); g.fill(); }
+  }, 1 / 2),
   lawn: () => canvasTexture(128, (g, s) => {
     g.fillStyle = '#9fb08a'; g.fillRect(0, 0, s, s);
     for (let k = 0; k < 900; k++) { g.fillStyle = `rgba(${60 + rnd() * 40},${90 + rnd() * 40},${50 + rnd() * 30},0.25)`; g.fillRect(rnd() * s, rnd() * s, 1.5, 1.5); }
@@ -176,6 +227,9 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
   const ceilings = [];
   const leaves = [];
   let lastFurn = null;
+  let interior = null;          // design from interior.js, or null
+  let interiorRooms = [];       // per room: { placed, side, sketch }
+  const toLin = (hex) => { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; };
   let labelEls = [];
   let mats = {};
   let size = 12, grow = 1, sunT = 0.35;
@@ -212,6 +266,9 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       lawn: () => lambert(0xffffff, { map: F.card ? null : tex('lawn'), color: F.card ? C.lawn : 0xffffff }),
       paving: () => lambert(C.paving), compound: () => lambert(C.wall, { map: F.wallMap ? tex(F.wallMap) : null }),
       person: () => lambert(0xc9c0b2),
+      upholstery: () => lambert(C.fabric), metal: () => lambert(F.card ? C.steel : 0xb08d57), art: () => lambert(C.accent),
+      paint: () => lambert(0xffffff, { vertexColors: true }),
+      tinted: () => lambert(0xffffff, { vertexColors: true }),
       glass: () => lambert(0x9fc4c0, { transparent: true, opacity: F.card ? 0.22 : 0.4, depthWrite: false,
         emissive: night ? 0xffbf73 : 0x000000, emissiveIntensity: night ? 0.55 : 0 }),
       lamp: () => lambert(C.lamp, { emissive: night ? 0xffd9a0 : 0x000000, emissiveIntensity: night ? 1.4 : 0 }),
@@ -285,6 +342,89 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     else scene.background = null;
   }
 
+  /* ---------- interior design ---------- */
+  const PALETTE_ROLES = { wood: 1, fabric: 1, upholstery: 1, accent: 1, linen: 1, rug: 1, cabinet: 1, counter: 1, dark: 1, metal: 1, art: 1 };
+  const paletteColour = (base, p) => ({ wood: p.wood, fabric: p.fabric, upholstery: p.fabric, accent: p.cushion, linen: p.linen, rug: p.rug,
+    cabinet: p.cabinet, counter: p.counter, dark: p.metal, metal: p.metal, art: p.art })[base];
+
+  /** paint every wall face a room touches; the furnish back wall gets the accent finish, plus a skirting all round */
+  function paintWalls(b, A, X, Z, y0, H, furn) {
+    const { gw, gh, wall, roomOf, cell } = A;
+    const t = 0.012, sk = 0.1, top = y0 + H - 0.01;
+    const D = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
+    Object.entries(D).forEach(([side, [dx, dy]]) => {
+      const horiz = dy !== 0;
+      const outer = horiz ? gh : gw, inner = horiz ? gw : gh;
+      for (let a = 0; a < outer; a++) {
+        let start = -1, id = 0;
+        const flush = (endK) => {
+          if (start < 0) return;
+          const dz = interior.rooms[id - 1];
+          if (dz) strip(b, dz, side, a, start, endK, horiz, X, Z, y0, t, sk, top, furn.sides[id - 1] === side, H, cell);
+          start = -1;
+        };
+        for (let k = 0; k <= inner; k++) {
+          let rid = 0;
+          if (k < inner) {
+            const x = horiz ? k : a, y = horiz ? a : k;
+            const nx = x + dx, ny = y + dy;
+            const r = roomOf[y * gw + x];
+            if (r && nx >= 0 && ny >= 0 && nx < gw && ny < gh && wall[ny * gw + nx]) rid = r;
+          }
+          if (rid !== id || !rid) { flush(k); if (rid) { start = k; } id = rid; }
+        }
+      }
+    });
+  }
+  function strip(b, dz, side, a, k0, k1, horiz, X, Z, y0, t, sk, top, accent, H, cell) {
+    const base = toLin(dz.walls.base), skirt = toLin(dz.walls.skirting);
+    // face plane and inward normal
+    let box;
+    if (horiz) {
+      const zf = side === 'N' ? Z(a) : Z(a + 1), s = side === 'N' ? 1 : -1;
+      const xa = X(k0), xb = X(k1);
+      box = (d0, d1, ya, yb, tint, from = xa, to = xb) => b.add(from, to, ya, yb, Math.min(zf + s * d0, zf + s * d1), Math.max(zf + s * d0, zf + s * d1), tint);
+    } else {
+      const xf = side === 'W' ? X(a) : X(a + 1), s = side === 'W' ? 1 : -1;
+      const za = Z(k0), zb = Z(k1);
+      box = (d0, d1, ya, yb, tint, from = za, to = zb) => b.add(Math.min(xf + s * d0, xf + s * d1), Math.max(xf + s * d0, xf + s * d1), ya, yb, from, to, tint);
+    }
+    box(0, 0.02, y0, y0 + sk, skirt);
+    const finish = accent && dz.walls.accent ? dz.walls.finish : null;
+    if (!finish) { box(0, t, y0 + sk, top, base); return; }
+    const acc = toLin(dz.walls.accent);
+    if (finish === 'paint') { box(0, t, y0 + sk, top, acc); return; }
+    if (finish === 'wainscot') {
+      const wh = Math.min(1.1, H * 0.38);
+      box(0, 0.025, y0 + sk, y0 + wh, acc);
+      box(0, 0.04, y0 + wh, y0 + wh + 0.04, skirt);
+      box(0, t, y0 + wh + 0.04, top, base);
+      return;
+    }
+    // slats: battens over a darker backing
+    box(0, t, y0 + sk, top, acc.map((v) => v * 0.55));
+    const lo = horiz ? X(k0) : Z(k0), hi = horiz ? X(k1) : Z(k1);
+    for (let p = lo + 0.03; p + 0.045 <= hi - 0.02; p += 0.09) box(t, t + 0.03, y0 + sk, top, acc, p, p + 0.045);
+    void cell;
+  }
+  /** room-local furniture boxes for the 2D sketches, and what the layout managed to fit */
+  function sketchOf(furn, r, i, X, Z) {
+    const cell = analysis.cell;
+    const x0 = X(r.rect.x), z0 = Z(r.rect.y), w = r.rect.w * cell, d = r.rect.h * cell;
+    const boxes = [];
+    Object.entries(furn.boxes).forEach(([role, list]) => {
+      const tg = role.split('@')[1];
+      list.forEach(([a, bb, c, dd, e, f]) => {
+        const mx = (a + bb) / 2 - x0, mz = (e + f) / 2 - z0;
+        if (tg !== undefined ? +tg === i : mx > 0 && mz > 0 && mx < w && mz < d) boxes.push([role, a - x0, bb - x0, c, dd, e - z0, f - z0]);
+      });
+    });
+    const plants = furn.plants.filter((p) => p.x > x0 && p.x < x0 + w && p.z > z0 && p.z < z0 + d).map((p) => ({ x: p.x - x0, z: p.z - z0, s: p.s }));
+    const doors = analysis.openings.filter((op) => (op.roomA === r.id || op.roomB === r.id) && ['door', 'opening'].includes(typeOf(op)))
+      .map((op) => ({ x: X(op.x + op.w / 2) - x0, z: Z(op.y + op.h / 2) - z0 }));
+    return { placed: [...(furn.placed[i] || [])], side: furn.sides[i] || null, sketch: { w, d, boxes, plants, doors } };
+  }
+
   /* ---------- model ---------- */
   function build() {
     if (model) { root.remove(model); disposeTree(model); }
@@ -309,9 +449,13 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         const rect = { x0: X(r.rect.x), x1: X(r.rect.x + r.rect.w), z0: Z(r.rect.y), z1: Z(r.rect.y + r.rect.h) };
         const doors = A.openings.filter((op) => (op.roomA === r.id || op.roomB === r.id) && ['door', 'opening'].includes(typeOf(op)))
           .map((op) => ({ x: X(op.x + op.w / 2), z: Z(op.y + op.h / 2) }));
-        furnishRoom(roomTypes[i], rect, doors, { furniture: cfg.furniture, rugs: cfg.rugs, plants: cfg.plants, lights: cfg.lights, height: H }, furn);
+        const dz = interior && interior.rooms[i];
+        furnishRoom(roomTypes[i], rect, doors, { furniture: cfg.furniture, rugs: cfg.rugs, plants: cfg.plants, lights: cfg.lights, height: H,
+          d: dz ? dz.layout : undefined, tag: interior ? i : undefined, prefer: dz ? dz.prefer : null }, furn);
       });
     }
+    const coloured = !!interior && cfg.render === 'realistic';
+    interiorRooms = interior && elements ? A.rooms.map((r, i) => sketchOf(furn, r, i, X, Z)) : [];
 
     lastFurn = elements ? furn : null;
     for (let s = 0; s < storeys; s++) {
@@ -322,9 +466,17 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       const walls = new BoxBatch(), floors = new BoxBatch(), frames = new BoxBatch(), glass = new BoxBatch(), slabs = new BoxBatch(), shades = new BoxBatch();
 
       A.wallRects.forEach(([x, y, w, h]) => walls.add(X(x), X(x + w), y0, y0 + H, Z(y), Z(y + h)));
+      const floorsByTex = {};
       if (cfg.floors && elements) {
-        A.roomRects.forEach(([x, y, w, h, id]) => floors.add(X(x), X(x + w), y0, y0 + 0.03, Z(y), Z(y + h), 0.9 + ((id * 37) % 11) / 75));
+        A.roomRects.forEach(([x, y, w, h, id]) => {
+          const dz = coloured && interior.rooms[id - 1];
+          if (!dz) { floors.add(X(x), X(x + w), y0, y0 + 0.03, Z(y), Z(y + h), 0.9 + ((id * 37) % 11) / 75); return; }
+          const fbt = (floorsByTex[dz.floor.tex] = floorsByTex[dz.floor.tex] || new BoxBatch());
+          fbt.add(X(x), X(x + w), y0, y0 + 0.03, Z(y), Z(y + h), toLin(dz.floor.tint));
+        });
       }
+      const paint = new BoxBatch();
+      if (coloured) paintWalls(paint, A, X, Z, y0, H, furn);
 
       A.openings.forEach((op, i) => {
         let type = typeOf(op);
@@ -392,10 +544,13 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         const leaf = new THREE.Mesh(new THREE.BoxGeometry(Lw, leafH, 0.045).translate(Lw / 2, leafH / 2, 0), M.leaf);
         leaf.position.set(hx, y0 + 0.01, hz);
         leaf.rotation.y = Math.atan2(-d[1], d[0]);
-        // fully open in the walkthrough, so the leaf lies along the jamb, out of the way
-        const d90 = [sd[0], sd[1]];
+        // fully open in the walkthrough: folded back flat against the wall face, out of every doorway
+        const back = [-ad[0], -ad[1]];
         leaf.userData.rotModel = leaf.rotation.y;
-        leaf.userData.rotWalk = Math.atan2(-d90[1], d90[0]);
+        leaf.userData.rotWalk = Math.atan2(-back[1], back[0]);
+        leaf.userData.posModel = leaf.position.clone();
+        const off = (along ? z1 - z0 : x1 - x0) / 2 + 0.03;
+        leaf.userData.posWalk = new THREE.Vector3(along ? x0 : hx + sd[0] * off, y0 + 0.01, along ? hz + sd[1] * off : z0);
         leaves.push(leaf);
         leaf.castShadow = leaf.receiveShadow = true;
         leaf.userData.edges = true;
@@ -424,8 +579,17 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
 
       // furniture boxes
       const fb = {};
+      const tintedBoxes = new BoxBatch(), tintedRugs = new BoxBatch();
       Object.entries(furn.boxes).forEach(([role, list]) => {
-        const b = (fb[role] = new BoxBatch());
+        const [base, tg] = role.split('@');
+        const dz = tg !== undefined && interior ? interior.rooms[+tg] : null;
+        if (coloured && dz && PALETTE_ROLES[base]) {
+          const tint = toLin(paletteColour(base, dz.palette));
+          const b = base === 'rug' ? tintedRugs : tintedBoxes;
+          list.forEach(([a, bb, c, d, e, f]) => b.add(a, bb, y0 + c, y0 + d, e, f, tint));
+          return;
+        }
+        const b = (fb[base] = fb[base] || new BoxBatch());
         list.forEach(([a, bb, c, d, e, f]) => b.add(a, bb, y0 + c, y0 + d, e, f));
       });
       if (cfg.lights && elements) {
@@ -448,6 +612,14 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       // massing reads best with poché wall tops
       add(walls.build([M.wall, mode === 'massing' ? M.pocheTop : M.wall]), 'walls', { edges: true, poche: true });
       add(floors.build([M.floor, M.floor], { colors: true, shadow: false }), 'floors', { edges: cfg.render !== 'realistic' });
+      Object.entries(floorsByTex).forEach(([t, b]) => {
+        const key = `floor-${t}`;
+        if (!M[key]) M[key] = new THREE.MeshLambertMaterial({ color: 0xffffff, map: tex(t), vertexColors: true });
+        add(b.build([M[key], M[key]], { colors: true, shadow: false }), `floors-${t}`);
+      });
+      add(paint.build(M.paint, { colors: true, shadow: false }), 'interior-paint');
+      add(tintedBoxes.build(M.tinted, { colors: true }), 'furniture-interior', { edges: true });
+      add(tintedRugs.build(M.tinted, { colors: true, shadow: false }), 'furniture-interior-rugs');
       add(frames.build(M.frame), 'frames', { edges: cfg.render === 'blueprint' });
       add(glass.build(M.glass, { shadow: false }), 'glass');
       add(slabs.build(M.slab), 'slabs', { edges: true, poche: true });
@@ -629,12 +801,13 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     clipPlane.constant = cut === null ? 1e6 : cut;
     pocheMeshes.forEach((p) => { p.visible = cut !== null; });
     ceilings.forEach((c) => { c.visible = walking; });
-    leaves.forEach((l) => { l.rotation.y = walking ? l.userData.rotWalk : l.userData.rotModel; });
+    leaves.forEach((l) => { l.rotation.y = walking ? l.userData.rotWalk : l.userData.rotModel; l.position.copy(walking ? l.userData.posWalk : l.userData.posModel); });
     walkFill.intensity = walking ? (cfg.lighting === 'night' ? 0.25 : cfg.render === 'realistic' ? 1.05 : 0.6) : 0;
     if (model) model.traverse((o) => { if (o.name === 'person') o.visible = !walking; });
     if (mats.wall && cfg.render !== 'blueprint') {
       const x = cfg.xray < 1 && !walking;
       mats.wall.transparent = x; mats.wall.opacity = x ? cfg.xray : 1; mats.wall.depthWrite = !x; mats.wall.needsUpdate = true;
+      if (mats.paint) { mats.paint.transparent = x; mats.paint.opacity = x ? cfg.xray : 1; mats.paint.depthWrite = !x; mats.paint.needsUpdate = true; }
     }
     const H = cfg.wallHeight;
     storeyGroups.forEach((g, k) => { g.position.y = k * (cfg.mode === 'full' ? cfg.explode : 0); });
@@ -650,6 +823,8 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       const A = analysis;
       l.position.set((it.r.lx + 0.5 - A.cx) * A.cell, yBase + Math.min(H - 0.5, (cut ?? 99) - 0.2), (it.r.ly + 0.5 - A.cy) * A.cell);
       l.intensity = clamp(it.r.area * 0.9, 6, 22);
+      const dz = interior && interior.rooms[it.i];
+      if (dz) { const [r, g, b] = kelvinRgb(dz.kelvin); l.color.setRGB(r, g, b * 0.92, THREE.SRGBColorSpace); } else l.color.set(0xffc98a);
       l.distance = Math.sqrt(it.r.area) * 2.2 + 2;
     });
   }
@@ -879,6 +1054,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       if (walk.active) walk.exit();
       analysis = a; source = src;
       overrides.clear();
+      interior = null;
       roomTypes = guessRoomTypes(analysis);
       makePlate(src);
       grow = reduced ? 1 : 0;
@@ -893,6 +1069,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       const a = analysePlan(source, cfg);
       if (!a) return null;
       analysis = a;
+      interior = null;
       roomTypes = guessRoomTypes(analysis);
       makePlate(source);
       const st = build();
@@ -920,6 +1097,10 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     },
     setSun(t) { sunT = t; if (cfg) applyLighting(); },
     setRoomType(i, type) { roomTypes[i] = type; return build(); },
+    /** apply a design from interior.js (or null to go back to the default furnishing) */
+    setInterior(design) { interior = design || null; return analysis ? build() : null; },
+    get interior() { return interior; },
+    interiorRooms: () => interiorRooms,
     get roomTypes() { return roomTypes.slice(); },
     view: (name) => analysis && goTo(name),
     walk: {

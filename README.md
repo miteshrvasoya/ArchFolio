@@ -28,6 +28,10 @@ route accepts any share token.)
 - `public/js/scene.js` — the 3D study model on the home page.
 - Plan to 3D: `public/plan-to-3d.html`, `public/js/plan-tool.js`, `public/css/tool.css`, and the engine in
   `public/js/plan/` (`analyse.js`, `linework.js`, `furnish.js`, `viewer.js`, `walk.js` for the eye-level walkthrough, `sample.js`).
+- Interior designer (the **Interior** tab of Plan to 3D): `public/js/plan/interior.js` is the design engine —
+  styles and palettes (`STYLES`), floor finishes (`FLOORS`), prices (`PRICE`, in INR at mid-range), the wish
+  parser (`parseFeedback` keyword rules) and room sizing rules (`designRoom`). `interior-ui.js` is the tab.
+  It is rule-based and runs entirely in the browser; room photos are read for colour and light only.
 
 ## Dashboard code
 
