@@ -55,9 +55,10 @@ export function guessRoomTypes(A) {
 
 /** Collects axis-aligned boxes per material role. */
 export class Collector {
-  constructor() { this.boxes = {}; this.plants = []; this.lamps = []; this.people = []; this.chairs = 0; this.placed = {}; this.sides = {}; }
-  box(role, x0, x1, y0, y1, z0, z1) {
-    (this.boxes[role] = this.boxes[role] || []).push([Math.min(x0, x1), Math.max(x0, x1), y0, y1, Math.min(z0, z1), Math.max(z0, z1)]);
+  constructor() { this.boxes = {}; this.plants = []; this.lamps = []; this.people = []; this.chairs = 0; this.placed = {}; this.sides = {}; this.items = []; this.nextId = 0; }
+  /** id: the furniture item the box belongs to (0 = none), so detailed models can stand in for it */
+  box(role, x0, x1, y0, y1, z0, z1, id = 0) {
+    (this.boxes[role] = this.boxes[role] || []).push([Math.min(x0, x1), Math.max(x0, x1), y0, y1, Math.min(z0, z1), Math.max(z0, z1), id]);
   }
 }
 
@@ -71,6 +72,8 @@ export class Collector {
  *          prefer: plan sides preferred for the back wall (e.g. Vastu headboard) }
  */
 const SHARED = new Set(['steel', 'ceramic', 'screen', 'mirror', 'glass', 'lamp']);
+const SIDE_ROT = { N: 0, S: Math.PI, W: Math.PI / 2, E: -Math.PI / 2 };
+const H_PI = Math.PI / 2;
 export function furnishRoom(type, rect, doors, opts, out) {
   const inset = 0.04;
   const R = { x0: rect.x0 + inset, x1: rect.x1 - inset, z0: rect.z0 + inset, z1: rect.z1 - inset };
@@ -108,9 +111,22 @@ export function furnishRoom(type, rect, doors, opts, out) {
       default: return [R.x1 - v, R.z0 + u];
     }
   };
+  /**
+   * Start a furniture item: its footprint in the local frame, height, and which way its front faces
+   * (0 → +v, into the room; π → -v; -π/2 → -u; π/2 → +u). Boxes drawn until done() belong to it.
+   */
+  let cur = 0;
+  const item = (kind, u0, u1, v0, v1, h, face = 0, extra = {}) => {
+    const [x, z] = toW((u0 + u1) / 2, (v0 + v1) / 2);
+    const across = Math.abs(Math.sin(face)) > 0.5;
+    cur = ++out.nextId;
+    out.items.push({ id: cur, kind, x, z, w: across ? v1 - v0 : u1 - u0, d: across ? u1 - u0 : v1 - v0, h, rot: SIDE_ROT[side] + face, tag, roomH: opts.height, ...extra });
+    return cur;
+  };
+  const done = () => { cur = 0; };
   const B = (role, u0, u1, v0, v1, y0, y1) => {
     const [ax, az] = toW(u0, v0), [bx, bz] = toW(u1, v1);
-    out.box(tag === undefined || SHARED.has(role) ? role : `${role}@${tag}`, ax, bx, y0, y1, az, bz);
+    out.box(tag === undefined || SHARED.has(role) ? role : `${role}@${tag}`, ax, bx, y0, y1, az, bz, cur);
     if (role === 'rug') mark('rug');
   };
   const local = doors.map((p) => {
@@ -171,6 +187,7 @@ export function furnishRoom(type, rect, doors, opts, out) {
   };
   const chair = (u, v, face) => {     // face: +1 → looks towards +v, -1 → towards -v
     const s = 0.44;
+    item('chair', u - s / 2, u + s / 2, v - s / 2, v + s / 2, 0.9, face > 0 ? 0 : Math.PI, { legs: dz.legs });
     B('wood', u - s / 2, u + s / 2, v - s / 2, v + s / 2, 0.42, 0.46);
     const bv = face > 0 ? v - s / 2 : v + s / 2 - 0.05;
     B('wood', u - s / 2, u + s / 2, bv, bv + 0.05, 0.46, 0.9);
@@ -178,20 +195,23 @@ export function furnishRoom(type, rect, doors, opts, out) {
       const lu = u + a * (s / 2 - 0.03), lv = v + b * (s / 2 - 0.03);
       B('dark', lu - 0.02, lu + 0.02, lv - 0.02, lv + 0.02, 0, 0.42);
     });
+    done();
   };
-  const table = (u, v, w, d, h = 0.75) => {
+  const table = (u, v, w, d, h = 0.75, kind = h < 0.5 ? 'coffeeTable' : 'table') => {
+    item(kind, u - w / 2, u + w / 2, v - d / 2, v + d / 2, h, 0, { legs: dz.legs });
     B('wood', u - w / 2, u + w / 2, v - d / 2, v + d / 2, h - 0.04, h);
     [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => {
       const lu = u + a * (w / 2 - 0.06), lv = v + b * (d / 2 - 0.06);
       B('dark', lu - 0.03, lu + 0.03, lv - 0.03, lv + 0.03, 0, h - 0.04);
     });
+    done();
   };
   const dining = (u, v, maxW, maxD, total) => {
     let seats = maxW >= 2.6 ? 3 : maxW >= 1.9 ? 2 : 1;
     if (total) seats = Math.max(1, Math.min(Math.ceil(total / 2), maxW >= 3.0 ? 4 : maxW >= 2.6 ? 3 : maxW >= 1.9 ? 2 : 1));
     const tw = seats === 4 ? 2.4 : seats === 3 ? 1.8 : seats === 2 ? 1.2 : 0.8, td = Math.min(0.9, maxD - 1.1);
     if (td < 0.6) return;
-    table(u, v, tw, td);
+    table(u, v, tw, td, 0.75, 'diningTable');
     for (let k = 0; k < seats; k++) {
       const cu = u - tw / 2 + (tw / seats) * (k + 0.5);
       chair(cu, v - td / 2 - 0.3, 1);
@@ -212,6 +232,8 @@ export function furnishRoom(type, rect, doors, opts, out) {
         if (c === null) break;
         if (rugsOn) B('rug', c - bedW / 2 - 0.45, c + bedW / 2 + 0.45, bedL * 0.45, Math.min(D - 0.1, bedL + 0.65), 0, 0.012);
         const low = dz.headboard === 'low', top = low ? 0.22 : 0.32;
+        const hbw = dz.headboard === 'upholstered' ? 0.08 : 0.04;
+        item('bed', c - bedW / 2 - hbw, c + bedW / 2 + hbw, 0, bedL, 1.1, 0, { bedW, bedL, headboard: dz.headboard || 'panel' });
         B('wood', c - bedW / 2, c + bedW / 2, 0, bedL, low ? 0.03 : 0.05, top);                // base
         B('linen', c - bedW / 2 + 0.03, c + bedW / 2 - 0.03, 0.06, bedL - 0.03, top, top + 0.2); // mattress
         B('fabric', c - bedW / 2 + 0.01, c + bedW / 2 - 0.01, bedL * 0.42, bedL - 0.01, top + 0.2, top + 0.24); // throw
@@ -228,16 +250,19 @@ export function furnishRoom(type, rect, doors, opts, out) {
           B('wood', c - bedW / 2 - 0.02, c + bedW / 2 + 0.02, 0, 0.06, 0, 0.75);
         } else B('wood', c - bedW / 2 - 0.02, c + bedW / 2 + 0.02, 0, 0.07, 0, 1.05);        // headboard
         mark('bed');
-        art(c, Math.min(bedW, 1.4), headTop + 0.2, Math.min(headTop + 0.85, opts.height - 0.4));
         const pw = bedW > 1.2 ? bedW / 2 - 0.12 : bedW - 0.24;
         (bedW > 1.2 ? [-1, 1] : [0]).forEach((s) => {
           const pc = c + s * (bedW / 4);
           B('linen', pc - pw / 2, pc + pw / 2, 0.1, 0.48, 0.52, 0.66);
         });
+        done();
+        art(c, Math.min(bedW, 1.4), headTop + 0.2, Math.min(headTop + 0.85, opts.height - 0.4));
         [-1, 1].forEach((s) => {                                                               // side tables
           const u = c + s * (bedW / 2 + 0.28);
           if (free(u - 0.22, u + 0.22, 0, 0.42)) {
+            item('sideTable', u - 0.22, u + 0.22, 0, 0.42, 0.5, 0);
             B('wood', u - 0.22, u + 0.22, 0, 0.42, 0, 0.5);
+            done();
             mark('sideTables');
             if (opts.lights) out.lamps.push({ table: true, at: toW(u, 0.2), y: 0.5 });
           }
@@ -249,21 +274,25 @@ export function furnishRoom(type, rect, doors, opts, out) {
           const wc = D - bedL >= 1.35 ? place(wl, D - 0.62, D, W - wl / 2) : null;
           if (wc !== null) {
             footUsed = true;
+            item('wardrobe', wc - wl / 2, wc + wl / 2, D - 0.6, D, wardH, Math.PI);
             B('cabinet', wc - wl / 2, wc + wl / 2, D - 0.6, D, 0, wardH);
             for (let k = 1; k < Math.round(wl / 0.5); k++) {
               const du = wc - wl / 2 + (wl / Math.round(wl / 0.5)) * k;
               B('dark', du - 0.006, du + 0.006, D - 0.605, D - 0.6, 0.1, wardH - 0.1);
             }
+            done();
             mark('wardrobe');
           } else if (dz.wardrobe) {
             const su = sideUnit(0.6, Math.min(wl, D - 0.8));
             if (su) {
+              item('wardrobe', su.u0, su.u1, su.v0, su.v1, wardH, su.atEnd ? -H_PI : H_PI);
               B('cabinet', su.u0, su.u1, su.v0, su.v1, 0, wardH);
               const face = su.atEnd ? su.u0 - 0.005 : su.u1;
               for (let k = 1; k < Math.round((su.v1 - su.v0) / 0.5); k++) {
                 const dv = su.v0 + ((su.v1 - su.v0) / Math.round((su.v1 - su.v0) / 0.5)) * k;
                 B('dark', face, face + 0.005, dv - 0.006, dv + 0.006, 0.1, wardH - 0.1);
               }
+              done();
               mark('wardrobe');
             }
           }
@@ -271,17 +300,21 @@ export function furnishRoom(type, rect, doors, opts, out) {
         if (dz.desk) {                                                                         // desk (work / homework)
           const dcu = !footUsed && D - bedL >= 1.3 ? place(1.2, D - 0.6, D, W - 0.7) : null;
           if (dcu !== null) {
-            table(dcu, D - 0.3, 1.2, 0.6); chair(dcu, D - 0.95, 1); mark('desk'); mark('chair');
+            table(dcu, D - 0.3, 1.2, 0.6, 0.75, 'desk'); chair(dcu, D - 0.95, 1); mark('desk'); mark('chair');
           } else {
             const su = sideUnit(0.6, 1.2);
             if (su) {
               const um = (su.u0 + su.u1) / 2, vm = (su.v0 + su.v1) / 2;
+              item('desk', su.u0, su.u1, su.v0, su.v1, 0.75, su.atEnd ? -H_PI : H_PI);
               B('wood', su.u0, su.u1, su.v0, su.v1, 0.71, 0.75);
               B('dark', su.u0 + 0.05, su.u0 + 0.09, su.v0 + 0.05, su.v0 + 0.09, 0, 0.71); B('dark', su.u1 - 0.09, su.u1 - 0.05, su.v1 - 0.09, su.v1 - 0.05, 0, 0.71);
               B('dark', su.u0 + 0.05, su.u0 + 0.09, su.v1 - 0.09, su.v1 - 0.05, 0, 0.71); B('dark', su.u1 - 0.09, su.u1 - 0.05, su.v0 + 0.05, su.v0 + 0.09, 0, 0.71);
+              done();
               const cu = su.atEnd ? su.u0 - 0.35 : su.u1 + 0.35;
+              item('officeChair', cu - 0.3, cu + 0.3, vm - 0.3, vm + 0.3, 0.95, su.atEnd ? H_PI : -H_PI);
               B('wood', cu - 0.22, cu + 0.22, vm - 0.22, vm + 0.22, 0.42, 0.46);
               B('dark', cu - 0.03, cu + 0.03, vm - 0.03, vm + 0.03, 0, 0.42);
+              done();
               void um; mark('desk'); mark('chair');
             }
           }
@@ -297,49 +330,58 @@ export function furnishRoom(type, rect, doors, opts, out) {
         if (c === null) break;
         if (rugsOn) B('rug', c - sw / 2 - (kind === 'L' ? 0.2 : 0), c + sw / 2, 0.75, Math.min(D - 0.6, 2.5), 0, 0.012);
         const sl = kind === 'low' ? 0.3 : 0.44, bk = kind === 'low' ? 0.66 : 0.84;
+        const chaise = kind === 'L' && free(c - sw / 2, c - sw / 2 + 0.9, 0.92, 1.75);
+        item('sofa', c - sw / 2, c + sw / 2, 0, 0.92, 0.84, 0, { style: kind, chaise });
         B('fabric', c - sw / 2, c + sw / 2, 0, 0.92, kind === 'low' ? 0.06 : 0.12, sl);         // seat
         B('fabric', c - sw / 2, c + sw / 2, 0, 0.22, sl, bk);                                   // back
         if (kind !== 'low') {
           B('fabric', c - sw / 2, c - sw / 2 + 0.18, 0, 0.92, sl, 0.62);                        // arms
           B('fabric', c + sw / 2 - 0.18, c + sw / 2, 0, 0.92, sl, 0.62);
         }
-        if (kind === 'L' && free(c - sw / 2, c - sw / 2 + 0.9, 0.92, 1.75)) {                   // chaise
+        if (chaise) {                                                                            // chaise
           B('fabric', c - sw / 2, c - sw / 2 + 0.9, 0.92, 1.75, 0.12, sl);
           B('fabric', c - sw / 2, c - sw / 2 + 0.18, 0.92, 1.75, sl, 0.62);
         }
         if (kind === 'low') [0.15, sw - 0.6].forEach((o) => B('accent', c - sw / 2 + o, c - sw / 2 + o + 0.45, 1.0, 1.45, 0, 0.14)); // floor cushions
         mark('sofa');
-        art(c, Math.min(sw * 0.75, 1.8), 1.2, Math.min(1.9, opts.height - 0.5));
         const n = sw > 2 ? 3 : 2;
         for (let k = 0; k < n; k++) {
           const cu = c - sw / 2 + 0.2 + ((sw - 0.4) / n) * (k + 0.5);
           B('accent', cu - (sw - 0.5) / n / 2, cu + (sw - 0.5) / n / 2, 0.22, 0.85, 0.44, 0.54);
         }
         B('dark', c - sw / 2 + 0.05, c + sw / 2 - 0.05, 0.05, 0.85, 0, 0.12);
+        done();
+        art(c, Math.min(sw * 0.75, 1.8), 1.2, Math.min(1.9, opts.height - 0.5));
         if (D >= 2.6) { table(c + (kind === 'L' ? 0.25 : 0), 1.45, Math.min(1.1, sw * 0.5), 0.55, 0.4); mark('coffeeTable'); } // coffee table
         [-1, 1].forEach((s) => {                                                                 // armchairs
           const u = c + s * (sw / 2 + 0.55);
           if (dz.armchairs === false || (kind === 'L' && s < 0)) return;
           if (D >= 2.9 && free(u - 0.4, u + 0.4, 1.0, 1.8)) {
             mark('armchairs');
+            item('armchair', u - 0.38, u + 0.38, 1.02, 1.78, 0.8, s < 0 ? H_PI : -H_PI);
             B('fabric', u - 0.38, u + 0.38, 1.02, 1.78, 0.12, 0.42);
             const bu = s < 0 ? u - 0.38 : u + 0.2;
             B('fabric', bu, bu + 0.18, 1.02, 1.78, 0.42, 0.8);
             B('dark', u - 0.33, u + 0.33, 1.07, 1.73, 0, 0.12);
+            done();
           }
         });
         if (D >= 3.0 && dz.tv !== false) {                                                       // media wall
           const tc = D <= 5.2 ? place(1.8, D - 0.45, D, c) : null;
           if (tc !== null) {
+            item('tvUnit', tc - 0.9, tc + 0.9, D - 0.45, D, 1.5, Math.PI);
             B('wood', tc - 0.9, tc + 0.9, D - 0.45, D, 0, 0.45);
             B('screen', tc - 0.65, tc + 0.65, D - 0.08, D - 0.03, 0.75, 1.5);
+            done();
             mark('tv');
           } else if (D > 5.2 && W >= 2.6) {                                                      // long room: a low media console marks the lounge
             const pw = Math.min(1.6, W - 1.4), v0 = 3.3;
             if (free(c - pw / 2, c + pw / 2, v0, v0 + 0.42)) {
+              item('tvConsole', c - pw / 2, c + pw / 2, v0, v0 + 0.42, 1.2, Math.PI);
               B('cabinet', c - pw / 2, c + pw / 2, v0, v0 + 0.42, 0.06, 0.5);
               B('dark', c - 0.15, c + 0.15, v0 + 0.16, v0 + 0.26, 0.5, 0.56);
               B('screen', c - 0.55, c + 0.55, v0 + 0.18, v0 + 0.24, 0.56, 1.18);
+              done();
               mark('tv');
             }
           }
@@ -351,6 +393,7 @@ export function furnishRoom(type, rect, doors, opts, out) {
         if (dz.shelf) {                                                                          // bookshelf on a side wall
           const su = sideUnit(0.35, Math.min(1.6, D - 1.4));
           if (su) {
+            item('bookshelf', su.u0, su.u1, su.v0, su.v1, Math.min(2.0, opts.height - 0.3), su.atEnd ? -H_PI : H_PI);
             B('wood', su.u0, su.u1, su.v0, su.v1, 0, Math.min(2.0, opts.height - 0.3));
             for (let k = 0; k < 4; k++) {
               const y = 0.42 + k * 0.4;
@@ -359,17 +402,20 @@ export function furnishRoom(type, rect, doors, opts, out) {
                 B(k % 2 ? 'accent' : 'cabinet', face + 0.03, face + 0.27, b, b + 0.18 + ((b * 7) % 0.08), y, y + 0.28);
               }
             }
+            done();
             mark('shelf');
           }
         }
         if (dz.pooja) {                                                                          // pooja unit in a corner
           const su = sideUnit(0.5, 0.7);
           if (su) {
+            item('pooja', su.u0, su.u1, su.v0, su.v1, 1.75, su.atEnd ? -H_PI : H_PI);
             B('wood', su.u0, su.u1, su.v0, su.v1, 0, 0.9);
             B('wood', su.u0, su.u1, su.v0, su.v1, 1.55, 1.65);
             B('wood', su.u0, su.u1, su.v0, su.v0 + 0.05, 0.9, 1.55); B('wood', su.u0, su.u1, su.v1 - 0.05, su.v1, 0.9, 1.55);
             B('metal', su.u0 + 0.1, su.u1 - 0.1, su.v0 + 0.2, su.v1 - 0.2, 0.9, 0.95);
             B('lamp', (su.u0 + su.u1) / 2 - 0.03, (su.u0 + su.u1) / 2 + 0.03, su.v0 + 0.32, su.v0 + 0.38, 0.95, 1.02);
+            done();
             mark('pooja');
           }
         }
@@ -383,7 +429,7 @@ export function furnishRoom(type, rect, doors, opts, out) {
         if (W >= 2.2 && D >= 2.2) dining(W / 2, D / 2, W, D, dz.seats);
         if (D >= 3.4 && dz.sideboard !== false) {
           const c = place(1.6, 0, 0.45);
-          if (c !== null) { B('wood', c - 0.8, c + 0.8, 0, 0.45, 0, 0.85); mark('sideboard'); art(c, 1.2, 1.25, Math.min(1.9, opts.height - 0.5)); } // sideboard
+          if (c !== null) { item('sideboard', c - 0.8, c + 0.8, 0, 0.45, 0.85, 0); B('wood', c - 0.8, c + 0.8, 0, 0.45, 0, 0.85); done(); mark('sideboard'); art(c, 1.2, 1.25, Math.min(1.9, opts.height - 0.5)); } // sideboard
         }
         { const u = corner(0.5, 0.05, 0.55); if (u !== null) plant(u, 0.3); }
         break;
@@ -399,7 +445,13 @@ export function furnishRoom(type, rect, doors, opts, out) {
         }
         if (runs.length) mark('kitchen');
         if (runs.length && opts.height >= 2.4) mark('wallUnits');
+        const lastRun = runs.length ? runs[runs.length - 1] : null;
+        const hasFridge = lastRun && lastRun[1] - lastRun[0] >= 1.3;
         runs.forEach(([a, b], k) => {
+          const bb = k === runs.length - 1 && hasFridge ? b - 0.7 : b, mid = (a + bb) / 2;
+          const withSink = k === 0 && b - a >= 1.6;
+          item('counter', a, bb, 0, 0.62, 0.9, 0, { upper: opts.height >= 2.4,
+            sink: withSink ? a + (b - a) * 0.3 - mid : null, hob: withSink && bb - (a + (b - a) * 0.7) > 0.32 ? a + (b - a) * 0.7 - mid : null });
           B('cabinet', a, b, 0, 0.6, 0.1, 0.86);
           B('dark', a, b, 0.05, 0.55, 0, 0.1);
           B('counter', a, b, 0, 0.62, 0.86, 0.9);
@@ -409,19 +461,22 @@ export function furnishRoom(type, rect, doors, opts, out) {
             B('steel', m - 0.3, m + 0.3, 0.1, 0.5, 0.9, 0.905);                                  // sink
             B('dark', h - 0.3, h + 0.3, 0.08, 0.52, 0.9, 0.91);                                  // hob
           }
+          done();
         });
         const fridge = runs.length ? runs[runs.length - 1] : null;
         if (fridge && fridge[1] - fridge[0] >= 1.3) {
-          if (dz.tall) { B('cabinet', fridge[1] - 0.7, fridge[1], 0, 0.62, 0, Math.min(2.2, opts.height - 0.1)); B('steel', fridge[1] - 0.68, fridge[1] - 0.02, 0.6, 0.62, 0.1, 1.85); mark('tall'); }
-          else B('steel', fridge[1] - 0.7, fridge[1], 0, 0.68, 0, 1.85);
+          if (dz.tall) { item('tallUnit', fridge[1] - 0.7, fridge[1], 0, 0.62, Math.min(2.2, opts.height - 0.1), 0); B('cabinet', fridge[1] - 0.7, fridge[1], 0, 0.62, 0, Math.min(2.2, opts.height - 0.1)); B('steel', fridge[1] - 0.68, fridge[1] - 0.02, 0.6, 0.62, 0.1, 1.85); done(); mark('tall'); }
+          else { item('fridge', fridge[1] - 0.7, fridge[1], 0, 0.68, 1.85, 0); B('steel', fridge[1] - 0.7, fridge[1], 0, 0.68, 0, 1.85); done(); }
         }
         const lay = dz.layout || 'l';
         const leg = (u0, u1) => {                                                                // return leg along a side wall
           const len = Math.min(D - 1.3, lay === 'u' ? 1.8 : 2.2);
           if (len >= 0.8 && free(u0, u1, 0.62, 0.62 + len)) {
+            item('counter', u0, u1, 0.62, 0.62 + len, 0.9, u0 === 0 ? H_PI : -H_PI, { upper: opts.height >= 2.4, sink: null, hob: null });
             B('cabinet', u0 + 0.01, u1 - 0.01, 0.62, 0.62 + len, 0.1, 0.86);
             B('counter', u0, u1, 0.62, 0.62 + len, 0.86, 0.9);
             if (opts.height >= 2.4) B('cabinet', u0 === 0 ? 0 : u1 - 0.35, u0 === 0 ? 0.35 : u1, 0.62, 0.62 + len, 1.5, Math.min(2.2, opts.height - 0.1));
+            done();
             return true;
           }
           return false;
@@ -435,7 +490,7 @@ export function furnishRoom(type, rect, doors, opts, out) {
             if (ok && a === null) a = u;
             if ((!ok || u >= W - 0.05) && a !== null) {
               const b = ok ? W : u;
-              if (b - a >= 0.6) { B('cabinet', a, b, D - 0.6, D, 0.1, 0.86); B('counter', a, b, D - 0.62, D, 0.86, 0.9); B('dark', a, b, D - 0.55, D - 0.05, 0, 0.1); }
+              if (b - a >= 0.6) { item('counter', a, b, D - 0.62, D, 0.9, Math.PI, { upper: false, sink: null, hob: null }); B('cabinet', a, b, D - 0.6, D, 0.1, 0.86); B('counter', a, b, D - 0.62, D, 0.86, 0.9); B('dark', a, b, D - 0.55, D - 0.05, 0, 0.1); done(); }
               a = null;
             }
           }
@@ -444,12 +499,16 @@ export function furnishRoom(type, rect, doors, opts, out) {
           const il = Math.min(1.8, W - 2.0), iv = 0.62 + 1.05;
           const ic = place(il, iv, iv + 0.9, W / 2 + 0.3);
           if (ic !== null) {
+            item('island', ic - il / 2 - 0.02, ic + il / 2 + 0.02, iv, iv + 0.95, 0.9, 0);
             B('cabinet', ic - il / 2, ic + il / 2, iv, iv + 0.75, 0.1, 0.86);
             B('counter', ic - il / 2 - 0.02, ic + il / 2 + 0.02, iv, iv + 0.95, 0.86, 0.9);
+            done();
             for (let k = 0; k < Math.max(2, Math.floor(il / 0.6)); k++) {
               const su = ic - il / 2 + 0.3 + k * 0.6;
+              item('stool', su - 0.18, su + 0.18, iv + 0.99, iv + 1.35, 0.7, Math.PI);
               B('dark', su - 0.02, su + 0.02, iv + 1.15, iv + 1.19, 0, 0.62);
               B('wood', su - 0.18, su + 0.18, iv + 0.99, iv + 1.35, 0.62, 0.66);
+              done();
             }
             mark('island');
           }
@@ -464,9 +523,11 @@ export function furnishRoom(type, rect, doors, opts, out) {
         const wcU = corner(0.45, 0, 0.72);
         if (wcU !== null) {
           mark('wc');
+          item('wc', wcU - 0.19, wcU + 0.19, 0, 0.7, 0.8, 0);
           B('ceramic', wcU - 0.19, wcU + 0.19, 0, 0.18, 0, 0.8);                                  // cistern
           B('ceramic', wcU - 0.18, wcU + 0.18, 0.18, 0.68, 0, 0.4);                               // bowl
           B('ceramic', wcU - 0.19, wcU + 0.19, 0.17, 0.7, 0.4, 0.43);
+          done();
         }
         const far = wcU !== null && wcU > W / 2;
         const glassH = Math.min(2.0, opts.height - 0.1);
@@ -485,9 +546,11 @@ export function furnishRoom(type, rect, doors, opts, out) {
         }
         for (const bu of far ? [0.4, W - 0.4, W / 2] : [W - 0.4, 0.4, W / 2]) {                  // vanity, away from the WC
           if (W >= 1.4 && free(bu - 0.32, bu + 0.32, 0, 0.48)) {
+            item('vanity', bu - 0.32, bu + 0.32, 0, 0.48, 0.9, 0);
             B('wood', bu - 0.32, bu + 0.32, 0, 0.48, 0.35, 0.8);
             B('ceramic', bu - 0.24, bu + 0.24, 0.04, 0.42, 0.8, 0.88);
             B('mirror', bu - 0.3, bu + 0.3, 0, 0.02, 1.1, 1.8);
+            done();
             mark('vanity');
             break;
           }
@@ -496,8 +559,10 @@ export function furnishRoom(type, rect, doors, opts, out) {
           const su = sideUnit(0.4, 0.5);
           if (su) {
             const face = su.atEnd ? su.u1 - 0.02 : su.u0;
+            item('basin', su.u0, su.u1, su.v0, su.v1, 0.86, su.atEnd ? -H_PI : H_PI);
             B('ceramic', su.u0, su.u1, su.v0, su.v1, 0.78, 0.86);
             B('mirror', face, face + 0.02, su.v0, su.v1, 1.1, 1.75);
+            done();
             mark('vanity');
           }
         }
@@ -527,20 +592,28 @@ export function furnishRoom(type, rect, doors, opts, out) {
       case 'study': {
         const c = place(1.3, 0, 0.62);
         if (c !== null) {
-          table(c, 0.3, 1.3, 0.6);
+          table(c, 0.3, 1.3, 0.6, 0.75, 'desk');
+          item('monitor', c - 0.4, c + 0.4, 0.06, 0.5, 0.5, 0, { y: 0.75 });
           B('screen', c - 0.28, c + 0.28, 0.12, 0.15, 0.85, 1.2);
-          chair(c, 0.95, -1);
+          done();
+          item('officeChair', c - 0.3, c + 0.3, 0.65, 1.25, 0.95, Math.PI);
+          B('wood', c - 0.22, c + 0.22, 0.73, 1.17, 0.42, 0.46); B('dark', c - 0.03, c + 0.03, 0.92, 0.98, 0, 0.42);
+          done();
           mark('desk'); mark('chair');
           art(c, 1.0, 1.3, Math.min(1.85, opts.height - 0.5));
         }
         const bl = Math.min(1.8, D - 1.2);
         if (dz.shelf !== false && bl >= 0.9 && free(W - 0.36, W, D - bl - 0.1, D - 0.1)) {
+          item('bookshelf', W - 0.36, W, D - bl - 0.1, D - 0.1, Math.min(2.0, opts.height - 0.2), -H_PI);
           B('wood', W - 0.36, W, D - bl - 0.1, D - 0.1, 0, Math.min(2.0, opts.height - 0.2));
           for (let k = 0; k < 4; k++) B(k % 2 ? 'accent' : 'cabinet', W - 0.33, W - 0.05, D - bl, D - bl + bl * 0.7, 0.4 + k * 0.4, 0.66 + k * 0.4);
+          done();
           mark('shelf');
         }
         if (dz.reading && free(0.05, 0.85, D - 0.85, D - 0.05)) {
+          item('armchair', 0.1, 0.8, D - 0.8, D - 0.1, 0.85, Math.PI);
           B('fabric', 0.1, 0.8, D - 0.8, D - 0.1, 0.12, 0.42); B('fabric', 0.1, 0.8, D - 0.28, D - 0.1, 0.42, 0.85); B('dark', 0.15, 0.75, D - 0.75, D - 0.15, 0, 0.12);
+          done();
           mark('reading');
         }
         { const u = corner(0.5, D - 0.55, D - 0.05); if (u !== null) plant(u, D - 0.3); }
@@ -550,6 +623,7 @@ export function furnishRoom(type, rect, doors, opts, out) {
         const runW = W - 0.1;
         if (runW >= 0.6 && free(0.05, W - 0.05, 0, 0.45)) {
           mark('storage');
+          item('shelving', 0.05, W - 0.05, 0, 0.45, 1.75, 0);
           for (let k = 0; k < 4; k++) B('wood', 0.05, W - 0.05, 0, 0.45, 0.05 + k * 0.55, 0.08 + k * 0.55);
           B('wood', 0.05, 0.08, 0, 0.45, 0, 1.75);
           B('wood', W - 0.08, W - 0.05, 0, 0.45, 0, 1.75);
@@ -557,6 +631,7 @@ export function furnishRoom(type, rect, doors, opts, out) {
             const u = 0.15 + k * 0.45;
             B('accent', u, u + 0.3, 0.05, 0.38, 0.08 + (k % 3) * 0.55, 0.32 + (k % 3) * 0.55);
           }
+          done();
         }
         break;
       }

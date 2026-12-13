@@ -25,7 +25,9 @@ const cfg = {
   labels: true, dimensions: false,
   // view
   lighting: 'day', render: 'realistic', background: 'studio', shadows: true,
-  section: false, sectionHeight: 1.2, explode: 0, xray: 1, autoRotate: false
+  section: false, sectionHeight: 1.2, explode: 0, xray: 1, autoRotate: false,
+  // graphics: physically based + ambient occlusion on capable screens; detailed furniture models
+  quality: window.matchMedia('(max-width: 760px), (pointer: coarse)').matches ? 'standard' : 'high', detail: 'detailed'
 };
 const REANALYSE = new Set(['width', 'wallStyle', 'sensitivity', 'cleanup', 'maxOpening', 'exterior']);
 const LIVE = new Set(['section', 'sectionHeight', 'explode', 'xray', 'autoRotate', 'shadows']);
@@ -83,6 +85,9 @@ radioGroup('storeySeg', 'storeys', Number);
 radioGroup('lightingSeg', 'lighting');
 radioGroup('renderSeg', 'render');
 radioGroup('bgSeg', 'background');
+radioGroup('qualitySeg', 'quality');
+radioGroup('detailSeg', 'detail');
+$('qualitySeg').querySelectorAll('[role="radio"]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === cfg.quality)));
 
 const range = (id, key, scale = 1) => $(id).addEventListener('input', (e) => change(key, Number(e.target.value) * scale));
 range('rWidth', 'width');

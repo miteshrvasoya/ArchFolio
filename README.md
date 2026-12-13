@@ -32,6 +32,14 @@ route accepts any share token.)
   styles and palettes (`STYLES`), floor finishes (`FLOORS`), prices (`PRICE`, in INR at mid-range), the wish
   parser (`parseFeedback` keyword rules) and room sizing rules (`designRoom`). `interior-ui.js` is the tab.
   It is rule-based and runs entirely in the browser; room photos are read for colour and light only.
+- Detailed 3D models: `public/js/plan/models.js` builds every furniture piece (beds, sofas, wardrobes,
+  kitchen runs with sink and hob, WC, vanity, …), plants, lamps, curtains and the site (trees, hedges, car,
+  gate, bollards, people) procedurally from three.js primitives — no downloaded assets. `furnish.js` records
+  each placed piece as an item (kind, position, size, rotation); `viewer.js` swaps its blocks for the model
+  and merges parts per material. **View → Graphics: High** adds physically based materials, a studio
+  environment light and ambient occlusion (three.js `GTAOPass`, vendored in `public/vendor/addons/`); it
+  turns ambient occlusion off by itself on devices that cannot keep up. **Furniture & site: Simple blocks**
+  brings back the plain massing.
 
 ## Dashboard code
 
