@@ -170,18 +170,28 @@ export function createWalk({ camera, canvas, controls, ctx, mapCanvas }) {
     // candidate spots on a 0.2 m lattice: clear of walls and furniture, as far
     // back from the middle as the room allows, and away from door leaves
     const half = Math.hypot(x1 - x0, z1 - z0) / 2 || 1;
+    // the furnished part of the room: stand back from it and look at it, the way you see a room as you walk in
+    const furn = ctx.furniture();
+    let fx = 0, fz = 0, fw = 0;
+    if (furn && furn.items) furn.items.forEach((it) => {
+      if (it.x <= x0 || it.x >= x1 || it.z <= z0 || it.z >= z1) return;
+      const wgt = it.w * it.d * (it.kind === 'chair' || it.kind === 'stool' ? 0.3 : 1);
+      fx += it.x * wgt; fz += it.z * wgt; fw += wgt;
+    });
+    const focus = fw > 0.5 ? [fx / fw, fz / fw] : null;
     let best = null;
     for (let pz = z0 + 0.3; pz <= z1 - 0.3; pz += 0.2) {
       for (let px = x0 + 0.3; px <= x1 - 0.3; px += 0.2) {
         if (!free(px, pz, k, RADIUS + 0.1)) continue;
         const back = Math.hypot(px - mx, pz - mz) / half;
         const doorGap = doors.length ? Math.min(...doors.map(([ex, ez]) => Math.hypot(ex - px, ez - pz))) : 2;
-        const score = back * 2 + Math.min(doorGap, 2.2) * 0.9;
+        const score = focus ? (Math.hypot(px - focus[0], pz - focus[1]) / half) * 2 + Math.min(doorGap, 1.2) * 0.6 + back * 0.4
+          : back * 2 + Math.min(doorGap, 2.2) * 0.9;
         if (!best || score > best.score) best = { score, x: px, z: pz };
       }
     }
     if (!best) { const [fx, fz] = nearestFree(mx, mz, k); best = { x: fx, z: fz }; }
-    const tx = mx * 2 - best.x, tz = mz * 2 - best.z;   // the opposite corner
+    const [tx, tz] = focus ? [focus[0] * 0.75 + mx * 0.25, focus[1] * 0.75 + mz * 0.25] : [mx * 2 - best.x, mz * 2 - best.z];   // the furniture, or the opposite corner
     const yaw = Math.hypot(tx - best.x, tz - best.z) > 0.2 ? Math.atan2(tx - best.x, tz - best.z) : s.yaw;
     return { x: best.x, z: best.z, yaw };
   }

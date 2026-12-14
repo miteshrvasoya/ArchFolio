@@ -8,7 +8,15 @@ import { OrbitControls } from '../../vendor/addons/OrbitControls.js';
 import { analysePlan, rasterise } from './analyse.js';
 import { guessRoomTypes, furnishRoom, Collector, ROOM_TYPES } from './furnish.js';
 import { createWalk } from './walk.js';
-import { kelvinRgb } from './interior.js';
+import { kelvinRgb, STYLES } from './interior.js';
+import { RoomEnvironment } from '../../vendor/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from '../../vendor/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from '../../vendor/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from '../../vendor/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from '../../vendor/addons/postprocessing/OutputPass.js';
+import { mergeGeometries } from '../../vendor/addons/utils/BufferGeometryUtils.js';
+import { itemParts, hasModel, plantParts, tableLampParts, pendantParts, curtainParts, treeParts, shrubParts, carParts, personParts,
+  bollardParts, gateParts } from './models.js';
 
 const DEG = Math.PI / 180;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -175,7 +183,19 @@ export const FINISHES = {
     fabric: 0xf2efe8, accent: 0xe6dccb, wood: 0xe2d6bd, linen: 0xfbfaf6, rug: 0xefe9de, cabinet: 0xf4f2ec, counter: 0xece8df, card: true }
 };
 const COMMON = { dark: 0x3a3f38, steel: 0xb9bdb6, ceramic: 0xf7f7f4, screen: 0x1f2320, mirror: 0xa9c3c0, leafGreen: 0x6a795d, leafLight: 0x8c9a7f,
-  pot: 0xa0522d, lawn: 0x9fb08a, paving: 0xd8d4c8, trunk: 0x4a4136, lamp: 0xfff1d6 };
+  pot: 0xa0522d, lawn: 0x9fb08a, paving: 0xd8d4c8, trunk: 0x4a4136, lamp: 0xfff1d6,
+  lampShade: 0xf2e8d5, curtain: 0xe8e0d0, leafDark: 0x4d5d43, flower: 0xd98a8f, carPaint: 0x3d4b5a, carGlass: 0x1c252b, tyre: 0x1e201f,
+  tailLight: 0x9e2a22, personLeg: 0x3b4652, personTop0: 0xcdb999, personTop1: 0x7f927b, personTop2: 0xb5695b, skin: 0xc49a7b, hair: 0x2b231e,
+  gate: 0x2e3330, plinth: 0x8d8a82, band: 0xf1efe9, coping: 0xd9d5cc, pillar: 0xe9e5dc };
+/* surface response for the physically based ("high") look: [roughness, metalness] */
+const PBR = { wall: [0.92, 0], floor: [0.5, 0], slab: [0.85, 0], ceiling: [0.95, 0], frame: [0.45, 0.2], leaf: [0.55, 0],
+  fabric: [0.95, 0], upholstery: [0.9, 0], accent: [0.85, 0], linen: [0.95, 0], rug: [1, 0], curtain: [0.95, 0],
+  wood: [0.55, 0], cabinet: [0.45, 0], counter: [0.25, 0], dark: [0.5, 0.3], steel: [0.28, 0.85], metal: [0.32, 0.9],
+  ceramic: [0.12, 0], screen: [0.18, 0.2], mirror: [0.03, 1], glass: [0.05, 0], lamp: [0.4, 0], lampShade: [0.8, 0], art: [0.6, 0],
+  pot: [0.75, 0], leafGreen: [0.7, 0], leafLight: [0.7, 0], leafDark: [0.7, 0], flower: [0.7, 0], trunk: [0.95, 0], lawn: [1, 0], paving: [0.9, 0],
+  carPaint: [0.25, 0.55], carGlass: [0.05, 0.3], tyre: [0.9, 0], tailLight: [0.3, 0], gate: [0.45, 0.6], skin: [0.7, 0], hair: [0.8, 0],
+  plinth: [0.9, 0], band: [0.85, 0], coping: [0.8, 0], pillar: [0.9, 0], paint: [0.9, 0], tinted: [0.75, 0] };
+const LEGS = { block: 'chunky', slim: 'slim', tapered: 'tapered' };
 
 /* ==========================================================================
    VIEWER
@@ -190,6 +210,36 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 3000);
+  // "high" graphics: physically based materials lit by a studio environment, with ambient occlusion
+  let hq = false, envTex = null, composer = null, gtao = null;
+  // on a device that cannot keep up, ambient occlusion steps aside and the pixel ratio drops (not in ?debug test runs)
+  let aoOff = false, slow = 0;
+  const autoQuality = !/[?&]debug/.test(location.search);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envMap = () => (envTex = envTex || pmrem.fromScene(new RoomEnvironment(), 0.04).texture);
+  function ensureComposer() {
+    if (composer) return composer;
+    const sz = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const rt = new THREE.WebGLRenderTarget(sz.x, sz.y, { type: THREE.HalfFloatType, samples: 4 });
+    composer = new EffectComposer(renderer, rt);
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(canvas.clientWidth || sz.x, canvas.clientHeight || sz.y);
+    composer.addPass(new RenderPass(scene, camera));
+    gtao = new GTAOPass(scene, camera, sz.x, sz.y);
+    gtao.updateGtaoMaterial({ radius: 0.55, distanceExponent: 1.6, thickness: 1.2, scale: 1, samples: 16 });
+    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, radiusExponent: 1, rings: 2, samples: 16 });
+    gtao.blendIntensity = 0.85;
+    composer.addPass(gtao);
+    composer.addPass(new OutputPass());
+    return composer;
+  }
+  function draw() {
+    if (hq) {
+      ensureComposer();
+      gtao.enabled = !aoOff && !(cfg && cfg.xray < 1 && !walk.active);
+      composer.render();
+    } else renderer.render(scene, camera);
+  }
   camera.position.set(20, 20, 20);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = !reduced;
@@ -251,6 +301,9 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     const rs = cfg.render;
     const night = cfg.lighting === 'night' && rs === 'realistic';
     const C = { ...COMMON, ...F };
+    if (F.card) Object.assign(C, { lampShade: 0xfbfaf6, curtain: 0xf4f2ec, leafDark: 0xd6d2c6, flower: 0xe8e4d8, carPaint: 0xe6e3dc, carGlass: 0xcfd6d6,
+      tyre: 0xb9b5ad, tailLight: 0xdedad2, personLeg: 0xd2ccbf, personTop0: 0xe2ddd2, personTop1: 0xe2ddd2, personTop2: 0xe2ddd2, skin: 0xeeeae2, hair: 0xd2ccbf,
+      gate: 0xcfcac0, plinth: 0xe0ddd6, band: 0xfbfaf6, coping: 0xf2f0ea, pillar: 0xf4f2ec });
     if (F.card) Object.assign(C, { dark: 0xcfcac0, steel: 0xe0ddd6, screen: 0xd9d5cc, ceramic: 0xfbfaf6, pot: 0xe6dccb, leafGreen: 0xdcd8cc, leafLight: 0xe8e4d8, trunk: 0xd2ccbf, lawn: 0xece9e0, paving: 0xf3f1ea });
 
     const lambert = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, ...extra });
@@ -266,6 +319,14 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       lawn: () => lambert(0xffffff, { map: F.card ? null : tex('lawn'), color: F.card ? C.lawn : 0xffffff }),
       paving: () => lambert(C.paving), compound: () => lambert(C.wall, { map: F.wallMap ? tex(F.wallMap) : null }),
       person: () => lambert(0xc9c0b2),
+      lampShade: () => lambert(C.lampShade, { emissive: night ? 0xffc27a : 0x000000, emissiveIntensity: night ? 0.9 : 0, side: THREE.DoubleSide }),
+      curtain: () => lambert(C.curtain), leafDark: () => lambert(C.leafDark, { flatShading: true }), flower: () => lambert(C.flower),
+      carPaint: () => lambert(C.carPaint), carGlass: () => lambert(C.carGlass), tyre: () => lambert(C.tyre),
+      tailLight: () => lambert(C.tailLight, { emissive: night ? 0x8a1a10 : 0x000000 }),
+      personLeg: () => lambert(C.personLeg), personTop0: () => lambert(C.personTop0), personTop1: () => lambert(C.personTop1),
+      personTop2: () => lambert(C.personTop2), skin: () => lambert(C.skin), hair: () => lambert(C.hair), gate: () => lambert(C.gate),
+      plinth: () => lambert(C.plinth, { map: F.card ? null : tex('stoneN') }), band: () => lambert(C.band), coping: () => lambert(C.coping),
+      pillar: () => lambert(C.pillar, { map: F.wallMap ? tex(F.wallMap) : null }),
       upholstery: () => lambert(C.fabric), metal: () => lambert(F.card ? C.steel : 0xb08d57), art: () => lambert(C.accent),
       paint: () => lambert(0xffffff, { vertexColors: true }),
       tinted: () => lambert(0xffffff, { vertexColors: true }),
@@ -297,11 +358,28 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
             : new THREE.MeshBasicMaterial({ color: 0x5b8fc4, transparent: true, opacity: k === 'floor' || k === 'lawn' ? 0.08 : 0.16, depthWrite: false });
       });
     }
+    // physically based materials for the high-quality look
+    hq = cfg.quality !== 'standard' && rs === 'realistic';
+    if (hq) Object.keys(mats).forEach((k) => { if (mats[k].isMeshLambertMaterial) { const m = toStd(mats[k], k); mats[k].dispose(); mats[k] = m; } });
     // x-ray
     if (cfg.xray < 1) {
       mats.wall.transparent = true; mats.wall.opacity = Math.min(mats.wall.opacity, cfg.xray); mats.wall.depthWrite = false;
     }
     return mats;
+  }
+
+  /** a Lambert material re-made as a physically based one with the role's surface response */
+  function toStd(m, k) {
+    const [roughness, metalness] = PBR[k] || PBR[k.replace(/^(tint-|floor-)/, '')] || [0.85, 0];
+    return new THREE.MeshStandardMaterial({ color: m.color, map: m.map, vertexColors: m.vertexColors, transparent: m.transparent, opacity: m.opacity,
+      depthWrite: m.depthWrite, emissive: m.emissive, emissiveIntensity: m.emissiveIntensity, flatShading: m.flatShading, side: m.side,
+      roughness: k.startsWith('floor-') ? 0.42 : roughness, metalness });
+  }
+  /** a material made at build time (floors, tinted parts), matching the current look */
+  function mkMat(key, params) {
+    const m = new THREE.MeshLambertMaterial(params);
+    if (!hq) return m;
+    const s = toStd(m, key); m.dispose(); return s;
   }
 
   /* ---------- lights / background ---------- */
@@ -334,6 +412,13 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       hemi.intensity = golden ? 1.35 : 1.7 + 0.35 * h;
     }
     sun.castShadow = cfg.shadows && cfg.render !== 'blueprint';
+    // high: the studio environment carries much of the fill light, so the sky dome steps back
+    renderer.toneMapping = hq ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1;
+    scene.environment = hq ? envMap() : null;
+    scene.environmentIntensity = night ? 0.12 : golden ? 0.45 : 0.6;
+    if (hq) { hemi.intensity *= night ? 0.8 : 0.5; sun.intensity *= 1.25; }
+    sun.shadow.radius = hq ? 3 : 1;
 
     if (skyTex) { skyTex.dispose(); skyTex = null; }
     if (cfg.render === 'blueprint') scene.background = new THREE.Color(0x17395c);
@@ -348,7 +433,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     cabinet: p.cabinet, counter: p.counter, dark: p.metal, metal: p.metal, art: p.art })[base];
 
   /** paint every wall face a room touches; the furnish back wall gets the accent finish, plus a skirting all round */
-  function paintWalls(b, A, X, Z, y0, H, furn) {
+  function paintWalls(b, A, X, Z, y0, H, furn, dzOf = (i) => interior.rooms[i]) {
     const { gw, gh, wall, roomOf, cell } = A;
     const t = 0.012, sk = 0.1, top = y0 + H - 0.01;
     const D = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] };
@@ -359,7 +444,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         let start = -1, id = 0;
         const flush = (endK) => {
           if (start < 0) return;
-          const dz = interior.rooms[id - 1];
+          const dz = dzOf(id - 1);
           if (dz) strip(b, dz, side, a, start, endK, horiz, X, Z, y0, t, sk, top, furn.sides[id - 1] === side, H, cell);
           start = -1;
         };
@@ -377,7 +462,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     });
   }
   function strip(b, dz, side, a, k0, k1, horiz, X, Z, y0, t, sk, top, accent, H, cell) {
-    const base = toLin(dz.walls.base), skirt = toLin(dz.walls.skirting);
+    const skirt = toLin(dz.walls.skirting);
     // face plane and inward normal
     let box;
     if (horiz) {
@@ -390,6 +475,8 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       box = (d0, d1, ya, yb, tint, from = za, to = zb) => b.add(Math.min(xf + s * d0, xf + s * d1), Math.max(xf + s * d0, xf + s * d1), ya, yb, from, to, tint);
     }
     box(0, 0.02, y0, y0 + sk, skirt);
+    if (dz.walls.skirtOnly) return;
+    const base = toLin(dz.walls.base);
     const finish = accent && dz.walls.accent ? dz.walls.finish : null;
     if (!finish) { box(0, t, y0 + sk, top, base); return; }
     const acc = toLin(dz.walls.accent);
@@ -425,6 +512,73 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     return { placed: [...(furn.placed[i] || [])], side: furn.sides[i] || null, sketch: { w, d, boxes, plants, doors } };
   }
 
+  /* ---------- detailed models: parts merged per material ---------- */
+  const _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _one = new THREE.Vector3(1, 1, 1), _up = new THREE.Vector3(0, 1, 0);
+  const KEEP = new Set(['position', 'normal', 'uv']);
+  const NO_SHADOW = new Set(['rug', 'glass', 'mirror', 'lamp', 'carGlass', 'curtain']);
+  function partBin() {
+    const bins = {};
+    return {
+      /** parts in a model frame, placed at (x, y, z) and turned by rot about y; tint(role) → linear rgb or null */
+      add(parts, x, y, z, rot = 0, tint = null) {
+        _m4.compose(_p.set(x, y, z), _q.setFromAxisAngle(_up, rot), _one);
+        parts.forEach(({ role, geo }) => {
+          let g = geo;
+          if (g.index) { g = geo.toNonIndexed(); geo.dispose(); }
+          Object.keys(g.attributes).forEach((k) => { if (!KEEP.has(k)) g.deleteAttribute(k); });
+          if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+          g.applyMatrix4(_m4);
+          const c = tint && tint(role);
+          let key = role;
+          if (c) {
+            key = `tint-${role}`;
+            const n = g.attributes.position.count, arr = new Float32Array(n * 3);
+            for (let i = 0; i < n; i++) { arr[i * 3] = c[0]; arr[i * 3 + 1] = c[1]; arr[i * 3 + 2] = c[2]; }
+            g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+          }
+          (bins[key] = bins[key] || []).push(g);
+        });
+      },
+      /** merged geometry per material key */
+      merge() {
+        const out = [];
+        Object.entries(bins).forEach(([key, list]) => {
+          const geo = mergeGeometries(list, false);
+          list.forEach((g) => g.dispose());
+          if (geo) out.push({ key, geo });
+        });
+        return out;
+      }
+    };
+  }
+  function matFor(key) {
+    if (mats[key]) return mats[key];
+    if (key.startsWith('tint-')) {
+      const base = mats[key.slice(5)] || mats.wood;
+      const m = base.clone();
+      m.color.set(0xffffff); m.vertexColors = true; m.map = null;
+      return (mats[key] = m);
+    }
+    return mats.wood;
+  }
+  /** meshes for merged parts, added to a group at height y0 */
+  function addParts(g, merged, name, y0 = 0, { shadow = true, edges = false } = {}) {
+    return merged.map(({ key, geo }) => {
+      const m = new THREE.Mesh(geo, matFor(key));
+      m.position.y = y0;
+      m.castShadow = shadow && !NO_SHADOW.has(key.replace(/^tint-/, ''));
+      m.receiveShadow = true;
+      m.name = `${name}-${key}`;
+      if (edges) m.userData.edges = true;
+      g.add(m);
+      return m;
+    });
+  }
+  const tintOf = (dz) => (role) => (PALETTE_ROLES[role] ? toLin(paletteColour(role, dz.palette)) : role === 'curtain' ? toLin(dz.palette.linen) : null);
+  /** floors for rooms whose use asks for a different surface than the house finish */
+  const TYPE_FLOOR = { bath: ['tileN', 0xe3e6e4], kitchen: ['stoneN', 0xdcd6cb], balcony: ['terrazzoN', 0xd2cbbd], utility: ['cementN', 0xcfcbc3],
+    store: ['cementN', 0xcfcbc3], pooja: ['marbleN', 0xf1ede6] };
+
   /* ---------- model ---------- */
   function build() {
     if (model) { root.remove(model); disposeTree(model); }
@@ -458,25 +612,53 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     interiorRooms = interior && elements ? A.rooms.map((r, i) => sketchOf(furn, r, i, X, Z)) : [];
 
     lastFurn = elements ? furn : null;
+    const realistic = cfg.render === 'realistic' && !F.card;
+    const detailed = elements && cfg.detail !== 'simple';
+    const modelled = new Set();
+    let itemGeo = [], accGeo = [], pendGeo = [];
+    if (detailed) {
+      const items = partBin(), acc = partBin(), pend = partBin();
+      furn.items.forEach((it) => {
+        if (!hasModel(it.kind)) return;
+        const dz = interior && it.tag !== undefined ? interior.rooms[it.tag] : null;
+        const st = dz && STYLES[dz.style];
+        const parts = itemParts({ ...it, legs: it.legs || (st && LEGS[st.traits.legs]) || undefined });
+        if (!parts) return;
+        modelled.add(it.id);
+        items.add(parts, it.x, it.y || 0, it.z, it.rot, coloured && dz ? tintOf(dz) : null);
+      });
+      furn.plants.forEach((p, k) => acc.add(plantParts(p, k + 1), p.x, 0, p.z, k * 1.3));
+      if (cfg.lights) furn.lamps.forEach((l) => {
+        const [x, z] = l.at;
+        if (l.table) acc.add(tableLampParts(), x, l.y, z);
+        else pend.add(pendantParts(Math.max(0.3, H - l.y - 0.14), Math.round(x * 3 + z * 7)), x, H - 0.004, z);
+      });
+      itemGeo = items.merge(); accGeo = acc.merge(); pendGeo = pend.merge();
+    }
+    const dzDefault = { walls: { skirtOnly: true, skirting: F.wood } };
     for (let s = 0; s < storeys; s++) {
       const g = new THREE.Group();
       g.name = `storey-${s}`;
       const y0 = s * (H + SLAB);
       const top = s === storeys - 1;
-      const walls = new BoxBatch(), floors = new BoxBatch(), frames = new BoxBatch(), glass = new BoxBatch(), slabs = new BoxBatch(), shades = new BoxBatch();
+      const walls = new BoxBatch(), floors = new BoxBatch(), frames = new BoxBatch(), glass = new BoxBatch(), slabs = new BoxBatch(), shades = new BoxBatch(), bands = new BoxBatch();
 
       A.wallRects.forEach(([x, y, w, h]) => walls.add(X(x), X(x + w), y0, y0 + H, Z(y), Z(y + h)));
       const floorsByTex = {};
       if (cfg.floors && elements) {
         A.roomRects.forEach(([x, y, w, h, id]) => {
           const dz = coloured && interior.rooms[id - 1];
-          if (!dz) { floors.add(X(x), X(x + w), y0, y0 + 0.03, Z(y), Z(y + h), 0.9 + ((id * 37) % 11) / 75); return; }
-          const fbt = (floorsByTex[dz.floor.tex] = floorsByTex[dz.floor.tex] || new BoxBatch());
-          fbt.add(X(x), X(x + w), y0, y0 + 0.03, Z(y), Z(y + h), toLin(dz.floor.tint));
+          const tf = !dz && detailed && realistic && !interior && TYPE_FLOOR[roomTypes[id - 1]];
+          if (!dz && !tf) { floors.add(X(x), X(x + w), y0, y0 + 0.03, Z(y), Z(y + h), 0.9 + ((id * 37) % 11) / 75); return; }
+          const [ft, tint] = dz ? [dz.floor.tex, toLin(dz.floor.tint)] : [tf[0], toLin(tf[1])];
+          const fbt = (floorsByTex[ft] = floorsByTex[ft] || new BoxBatch());
+          fbt.add(X(x), X(x + w), y0, y0 + 0.03, Z(y), Z(y + h), tint);
         });
       }
       const paint = new BoxBatch();
       if (coloured) paintWalls(paint, A, X, Z, y0, H, furn);
+      else if (detailed && realistic) paintWalls(paint, A, X, Z, y0, H, furn, () => dzDefault);
+      const curtains = partBin();
 
       A.openings.forEach((op, i) => {
         let type = typeOf(op);
@@ -488,6 +670,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
           const hit = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0 + 0.1, hh, z1 - z0 + 0.1), hitMat);
           hit.position.set((x0 + x1) / 2, hh / 2, (z0 + z1) / 2);
           hit.userData.opening = i;
+          hit.layers.set(1);
           hits.push(hit); g.add(hit);
         }
         if (!elements) return;
@@ -520,6 +703,24 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
               if (along) frames.add(x0, x1, y0 + yy, y0 + yy + 0.05, mz - 0.04, mz + 0.04);
               else frames.add(mx - 0.04, mx + 0.04, y0 + yy, y0 + yy + 0.05, z0, z1);
             });
+            // curtains on the room side of outside windows, drawn back to either side
+            const rid = op.roomA || op.roomB;
+            if (detailed && op.exterior && H - sill > 0.6 && !['bath', 'kitchen', 'store', 'utility'].includes(roomTypes[rid - 1])) {
+              const inn = op.swing, dz = coloured && rid ? interior.rooms[rid - 1] : null;
+              const ch = H - 0.12, pw = Math.min(0.42, 0.18 + L * 0.12), tint = dz ? tintOf(dz) : null;
+              const rodParts = [{ role: 'metal', geo: new THREE.CylinderGeometry(0.012, 0.012, L + 0.5, 8).rotateZ(Math.PI / 2) }];
+              const fx = along ? (inn > 0 ? z1 : z0) + inn * 0.1 : (inn > 0 ? x1 : x0) + inn * 0.1;
+              const rot = along ? 0 : Math.PI / 2;
+              if (along) {
+                curtains.add(rodParts, mx, ch + 0.04, fx, rot);
+                curtains.add(curtainParts(pw, ch - 0.02), x0 - 0.2 + pw / 2, 0.02, fx, rot, tint);
+                curtains.add(curtainParts(pw, ch - 0.02), x1 + 0.2 - pw / 2, 0.02, fx, rot, tint);
+              } else {
+                curtains.add(rodParts, fx, ch + 0.04, mz, rot);
+                curtains.add(curtainParts(pw, ch - 0.02), fx, 0.02, z0 - 0.2 + pw / 2, rot, tint);
+                curtains.add(curtainParts(pw, ch - 0.02), fx, 0.02, z1 + 0.2 - pw / 2, rot, tint);
+              }
+            }
             // projecting stone sill on the outside face
             if (op.exterior) {
               const out = -op.swing;
@@ -554,6 +755,16 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         leaves.push(leaf);
         leaf.castShadow = leaf.receiveShadow = true;
         leaf.userData.edges = true;
+        if (detailed) {
+          [[0.08, 0.4], [0.47, 0.92]].forEach(([a, b]) => {
+            const pnl = new THREE.Mesh(new THREE.BoxGeometry(Lw - 0.22, leafH * (b - a), 0.062).translate(Lw / 2, leafH * (a + b) / 2, 0), M.leaf);
+            pnl.castShadow = pnl.receiveShadow = true;
+            leaf.add(pnl);
+          });
+          const lever = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.018, 0.13).translate(Lw - 0.13, 1.0, 0), M.steel);
+          const rose = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.085, 16).rotateX(Math.PI / 2).translate(Lw - 0.07, 1.0, 0), M.steel);
+          leaf.add(lever, rose);
+        }
         g.add(leaf);
         if (mode === 'cut') {
           const pts = [];
@@ -569,6 +780,14 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       if (mode === 'full' && (!top || cfg.roof)) {
         A.footRects.forEach(([x, y, w, h]) => slabs.add(X(x), X(x + w), y0 + H, y0 + H + SLAB, Z(y), Z(y + h)));
         if (top && cfg.parapet) A.ringRects.forEach(([x, y, w, h]) => walls.add(X(x), X(x + w), y0 + H + SLAB, y0 + H + SLAB + 0.9, Z(y), Z(y + h)));
+        // floor band: the slab edge reads as a projecting moulding; the parapet gets a coping
+        if (detailed && realistic) {
+          const e = 0.06;
+          A.ringRects.forEach(([x, y, w, h]) => {
+            bands.add(X(x) - e, X(x + w) + e, y0 + H + 0.004, y0 + H + SLAB - 0.004, Z(y) - e, Z(y + h) + e);
+            if (top && cfg.parapet) bands.add(X(x) - 0.04, X(x + w) + 0.04, y0 + H + SLAB + 0.9, y0 + H + SLAB + 0.96, Z(y) - 0.04, Z(y + h) + 0.04);
+          });
+        }
       }
 
       // ceiling: only shown in the walkthrough, so rooms read as rooms from inside
@@ -583,16 +802,31 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       Object.entries(furn.boxes).forEach(([role, list]) => {
         const [base, tg] = role.split('@');
         const dz = tg !== undefined && interior ? interior.rooms[+tg] : null;
+        if (base === 'art' && detailed) {                                   // framed prints: frame, white mount, two-tone canvas
+          const frame = coloured && dz ? toLin(paletteColour('wood', dz.palette)) : toLin(F.card ? 0xe2d6bd : 0x2f2b27);
+          const mount = toLin(F.card ? 0xfbfaf6 : 0xf4f1ea);
+          const c1 = coloured && dz ? toLin(paletteColour('art', dz.palette)) : toLin(F.accent), c2 = coloured && dz ? toLin(dz.palette.cushion) : toLin(F.fabric);
+          list.forEach(([a, bb, c, d, e, f]) => {
+            const thinX = bb - a < f - e, t = 0.012;
+            const inset = (m, grow, y0 = c + m, y1 = d - m) => thinX ? [a - grow, bb + grow, y0, y1, e + m, f - m] : [a + m, bb - m, y0, y1, e - grow, f + grow];
+            tintedBoxes.add(...[a, bb, y0 + c, y0 + d, e, f], frame);
+            const [m0, m1, m2, m3, m4, m5] = inset(0.03, t); tintedBoxes.add(m0, m1, y0 + m2, y0 + m3, m4, m5, mount);
+            const split = c + 0.08 + (d - c - 0.16) * 0.42;
+            const [p0, p1, p2, p3, p4, p5] = inset(0.08, 2 * t, c + 0.08, split); tintedBoxes.add(p0, p1, y0 + p2, y0 + p3, p4, p5, c2);
+            const [q0, q1, q2, q3, q4, q5] = inset(0.08, 2 * t, split, d - 0.08); tintedBoxes.add(q0, q1, y0 + q2, y0 + q3, q4, q5, c1);
+          });
+          return;
+        }
         if (coloured && dz && PALETTE_ROLES[base]) {
           const tint = toLin(paletteColour(base, dz.palette));
           const b = base === 'rug' ? tintedRugs : tintedBoxes;
-          list.forEach(([a, bb, c, d, e, f]) => b.add(a, bb, y0 + c, y0 + d, e, f, tint));
+          list.forEach(([a, bb, c, d, e, f, id]) => { if (!modelled.has(id)) b.add(a, bb, y0 + c, y0 + d, e, f, tint); });
           return;
         }
         const b = (fb[base] = fb[base] || new BoxBatch());
-        list.forEach(([a, bb, c, d, e, f]) => b.add(a, bb, y0 + c, y0 + d, e, f));
+        list.forEach(([a, bb, c, d, e, f, id]) => { if (!modelled.has(id)) b.add(a, bb, y0 + c, y0 + d, e, f); });
       });
-      if (cfg.lights && elements) {
+      if (cfg.lights && elements && !detailed) {
         const lb = fb.lamp || (fb.lamp = new BoxBatch()), db = fb.dark || (fb.dark = new BoxBatch());
         furn.lamps.forEach((l) => {
           const [x, z] = l.at;
@@ -614,7 +848,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       add(floors.build([M.floor, M.floor], { colors: true, shadow: false }), 'floors', { edges: cfg.render !== 'realistic' });
       Object.entries(floorsByTex).forEach(([t, b]) => {
         const key = `floor-${t}`;
-        if (!M[key]) M[key] = new THREE.MeshLambertMaterial({ color: 0xffffff, map: tex(t), vertexColors: true });
+        if (!M[key]) M[key] = mkMat(key, { color: 0xffffff, map: tex(t), vertexColors: true });
         add(b.build([M[key], M[key]], { colors: true, shadow: false }), `floors-${t}`);
       });
       add(paint.build(M.paint, { colors: true, shadow: false }), 'interior-paint');
@@ -623,11 +857,19 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       add(frames.build(M.frame), 'frames', { edges: cfg.render === 'blueprint' });
       add(glass.build(M.glass, { shadow: false }), 'glass');
       add(slabs.build(M.slab), 'slabs', { edges: true, poche: true });
+      add(bands.build(M.band), 'floor-bands', { edges: true });
       add(shades.build(M.slab), 'sunshades', { edges: true });
       Object.entries(fb).forEach(([role, b]) => add(b.build(M[role] || M.wood, { shadow: role !== 'rug' && role !== 'glass' && role !== 'mirror' }), `furniture-${role}`, { edges: role !== 'rug' }));
 
+      if (detailed) {
+        addParts(g, itemGeo, 'furniture-model', y0, { edges: !realistic });
+        addParts(g, accGeo, 'accessories', y0);
+        addParts(g, curtains.merge(), 'curtains', y0);
+        const night = cfg.lighting === 'night' && cfg.render === 'realistic';
+        addParts(g, pendGeo, 'pendants', y0, { shadow: false }).forEach((m) => { if (!night) { m.visible = false; m.userData.walkOnly = true; ceilings.push(m); } });
+      }
       // plants (instanced foliage)
-      if (furn.plants.length) {
+      if (furn.plants.length && !detailed) {
         const pots = new BoxBatch();
         furn.plants.forEach((p) => pots.add(p.x - 0.16 * p.s, p.x + 0.16 * p.s, y0, y0 + 0.36 * p.s, p.z - 0.16 * p.s, p.z + 0.16 * p.s));
         add(pots.build(M.pot), 'plant-pots', { edges: true });
@@ -675,11 +917,16 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     const fx0 = (A.bbox.x0 - A.cx) * cell, fx1 = (A.bbox.x1 - A.cx) * cell;
     const fz0 = (A.bbox.y0 - A.cy) * cell, fz1 = (A.bbox.y1 - A.cy) * cell;
     const off = 3.5;
+    const detailed = cfg.detail !== 'simple';
+    const realistic = cfg.render === 'realistic' && !FINISHES[cfg.finish].card;
+    const site = partBin();
+    const X = (gx) => (gx - A.cx) * cell, Z = (gy) => (gy - A.cy) * cell;
+    const foot = A.footRects.map(([x, y, w, h]) => [X(x), X(x + w), Z(y), Z(y + h)]);
+    const clash = (x0, x1, z0, z1, m = 0) => foot.some(([a, b, c, d]) => x1 > a - m && x0 < b + m && z1 > c - m && z0 < d + m);
     const entrance = A.openings.find((op) => op.exterior && typeOf(op) === 'door');
     let path = null;
     if (entrance) {
       const out = -entrance.swing;
-      const X = (gx) => (gx - A.cx) * cell, Z = (gy) => (gy - A.cy) * cell;
       const w = entrance.length + 0.5;
       if (entrance.dir === 'h') {
         const xc = X(entrance.x + entrance.w / 2), zf = out < 0 ? Z(entrance.y) : Z(entrance.y + entrance.h);
@@ -696,10 +943,61 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       M.lawn.map && M.lawn.map.repeat.set(S / 2, S / 2);
       lawn.receiveShadow = true; lawn.name = 'lawn';
       g.add(lawn);
-      if (path) {
-        const pb = new BoxBatch();
-        pb.add(path.x0, path.x1, -0.12, -0.1, path.z0, path.z1);
-        const m = pb.build(M.paving, { shadow: false }); m.name = 'path'; m.userData.edges = true; g.add(m);
+      const pb = new BoxBatch();
+      if (path) pb.add(path.x0, path.x1, -0.12, -0.1, path.z0, path.z1);
+      const avoid = [];
+      if (detailed) {
+        // plinth: a stone band where the house meets the ground
+        const pl = new BoxBatch();
+        foot.forEach(([a, b, c, d]) => pl.add(a - 0.05, b + 0.05, -0.12, 0.02, c - 0.05, d + 0.05));
+        const pm = pl.build(M.plinth); pm.name = 'plinth'; pm.userData.edges = true; g.add(pm);
+        if (path) {                                                         // entrance step, bollard lights along the path
+          const L = path.axis === 'z' ? path.z1 - path.z0 : path.x1 - path.x0;
+          const near = path.side === 'N' || path.side === 'W' ? 1 : 0;    // the house end of the path
+          const st = new BoxBatch(), sd = 0.4;
+          if (path.axis === 'z') { const zf = near ? path.z1 : path.z0, k = near ? -1 : 1; st.add(path.x0, path.x1, -0.12, -0.05, Math.min(zf, zf + k * sd), Math.max(zf, zf + k * sd)); }
+          else { const xf = near ? path.x1 : path.x0, k = near ? -1 : 1; st.add(Math.min(xf, xf + k * sd), Math.max(xf, xf + k * sd), -0.12, -0.05, path.z0, path.z1); }
+          const sm = st.build(M.plinth); sm.name = 'entrance-step'; sm.userData.edges = true; g.add(sm);
+          for (let t = 1.6; t < L - 1; t += 2.4) {
+            [-1, 1].forEach((sgn) => {
+              const x = path.axis === 'z' ? (sgn < 0 ? path.x0 - 0.25 : path.x1 + 0.25) : (near ? path.x1 - t : path.x0 + t);
+              const z = path.axis === 'z' ? (near ? path.z1 - t : path.z0 + t) : (sgn < 0 ? path.z0 - 0.25 : path.z1 + 0.25);
+              if (!clash(x - 0.1, x + 0.1, z - 0.1, z + 0.1, 0.3)) site.add(bollardParts(), x, -0.1, z);
+            });
+          }
+          // a parked car on a paved pad beside the path, between the house and the boundary
+          const along = path.axis === 'z';
+          const mid = along ? (path.side === 'N' ? fz0 - off / 2 : fz1 + off / 2) : (path.side === 'W' ? fx0 - off / 2 : fx1 + off / 2);
+          const lim0 = (along ? fx0 : fz0) - off + 0.5, lim1 = (along ? fx1 : fz1) + off - 0.5;
+          const p0 = along ? path.x0 : path.z0, p1 = along ? path.x1 : path.z1;
+          for (const c of [p1 + 3.2, p0 - 3.2]) {
+            if (c - 2.5 < lim0 || c + 2.5 > lim1) continue;
+            const r = along ? [c - 2.5, c + 2.5, mid - 1.25, mid + 1.25] : [mid - 1.25, mid + 1.25, c - 2.5, c + 2.5];
+            if (clash(r[0], r[1], r[2], r[3], 0.2)) continue;
+            pb.add(r[0], r[1], -0.12, -0.1, r[2], r[3]);
+            avoid.push(r);
+            site.add(carParts(), along ? c : mid, -0.1, along ? mid : c, along ? 0 : Math.PI / 2);
+            break;
+          }
+        }
+        // hedges and shrubs along the house, kept clear of the path
+        let seedS = 1;
+        const sides = [['N', fz0 - 0.65], ['S', fz1 + 0.65], ['W', fx0 - 0.65], ['E', fx1 + 0.65]];
+        sides.forEach(([side, at]) => {
+          const horiz = side === 'N' || side === 'S';
+          const a0 = horiz ? fx0 : fz0, a1 = horiz ? fx1 : fz1;
+          for (let a = a0 + 0.3; a + 1.2 <= a1 - 0.3; a += 1.9) {
+            const r = horiz ? [a, a + 1.2, at - 0.35, at + 0.35] : [at - 0.35, at + 0.35, a, a + 1.2];
+            if (clash(r[0], r[1], r[2], r[3], 0.15)) continue;
+            if (avoid.some((q) => r[1] > q[0] && r[0] < q[1] && r[3] > q[2] && r[2] < q[3])) continue;
+            if (path && r[1] > path.x0 - 0.8 && r[0] < path.x1 + 0.8 && r[3] > path.z0 - 0.8 && r[2] < path.z1 + 0.8) continue;
+            site.add(shrubParts(1.2, seedS++), (r[0] + r[1]) / 2, -0.12, (r[2] + r[3]) / 2, horiz ? 0 : Math.PI / 2);
+          }
+        });
+      }
+      if (path || detailed) {
+        const m = pb.build(M.paving, { shadow: false });
+        if (m) { m.name = 'path'; m.userData.edges = true; g.add(m); }
       }
       // trees on a loose ring around the house, kept off the path
       const trees = [];
@@ -719,7 +1017,8 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         if (trees.some((q) => Math.hypot(q.x - x, q.z - z) < 3.2)) continue;
         trees.push({ x, z, s: 0.6 + r() * 0.45 });
       }
-      if (trees.length) {
+      if (trees.length && detailed) trees.forEach((t, k) => site.add(treeParts(t, k + 1), t.x, -0.12, t.z, k * 1.1));
+      else if (trees.length) {
         const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.1, 0.16, 1, 6).translate(0, 0.5, 0), M.trunk, trees.length);
         const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), M.leafLight, trees.length);
         const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
@@ -748,6 +1047,39 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       };
       run('N', X0, X1, Z0); run('S', X0, X1, Z1); run('W', Z0, Z1, X0); run('E', Z0, Z1, X1);
       const m = cb.build(M.compound); m.name = 'compound-wall'; m.userData.edges = true; g.add(m);
+      if (detailed) {
+        // pillars at the corners, every few metres and either side of the gate; a coping on top; a steel gate
+        const pil = new BoxBatch(), cop = new BoxBatch(), ps = 0.36;
+        const pillar = (x, z) => pil.add(x - ps / 2, x + ps / 2, y, y + h + 0.18, z - ps / 2, z + ps / 2);
+        const line = (side, a0, a1, fixed) => {
+          const horiz = side === 'N' || side === 'S';
+          const stops = [a0, a1];
+          const n = Math.max(1, Math.round((a1 - a0) / 3.2));
+          for (let k = 1; k < n; k++) stops.push(a0 + ((a1 - a0) * k) / n);
+          if (gate && gate.side === side) stops.push(gate.a, gate.b);
+          stops.forEach((a) => {
+            if (gate && gate.side === side && a > gate.a + 0.1 && a < gate.b - 0.1) return;
+            if (horiz) pillar(a, fixed); else pillar(fixed, a);
+          });
+          const segs = gate && gate.side === side ? [[a0, gate.a], [gate.b, a1]] : [[a0, a1]];
+          segs.forEach(([a, b]) => {
+            if (b - a < 0.05) return;
+            if (horiz) cop.add(a, b, y + h, y + h + 0.06, fixed - t / 2 - 0.04, fixed + t / 2 + 0.04);
+            else cop.add(fixed - t / 2 - 0.04, fixed + t / 2 + 0.04, y + h, y + h + 0.06, a, b);
+          });
+        };
+        line('N', X0, X1, Z0); line('S', X0, X1, Z1); line('W', Z0, Z1, X0); line('E', Z0, Z1, X1);
+        const pm = pil.build(M.pillar); pm.name = 'compound-pillars'; pm.userData.edges = true; g.add(pm);
+        const cm = cop.build(M.coping); cm.name = 'compound-coping'; cm.userData.edges = true; g.add(cm);
+        if (gate) {
+          const gw = gate.b - gate.a - ps, gc = (gate.a + gate.b) / 2, fixed = gate.side === 'N' ? Z0 : gate.side === 'S' ? Z1 : gate.side === 'W' ? X0 : X1;
+          const horiz = gate.side === 'N' || gate.side === 'S';
+          [-1, 1].forEach((sg) => {
+            const a = gc + sg * gw / 4;
+            site.add(gateParts(gw / 2 - 0.03, h + 0.05), horiz ? a : fixed, y, horiz ? fixed : a, horiz ? 0 : Math.PI / 2);
+          });
+        }
+      }
     }
 
     if (cfg.people) {
@@ -759,8 +1091,17 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         spots.push([rx + 0.4, 0.03, rz]);
       });
       const tones = [0xb7a58f, 0x8f9a86, 0xc7b49a, 0x9a8f86];
-      spots.forEach(([x, y, z], k) => {
-        const mat = cfg.render === 'realistic' && !FINISHES[cfg.finish].card ? new THREE.MeshLambertMaterial({ color: tones[k % tones.length] }) : M.person;
+      if (detailed) {
+        spots.forEach(([x, y, z], k) => {
+          const pg = partBin();
+          pg.add(personParts(1.62 + (k % 3) * 0.08, k), x, y, z, k * 2.1 + 0.6);
+          const grp = new THREE.Group();
+          grp.name = 'person';
+          addParts(grp, pg.merge(), 'person-part', 0);
+          g.add(grp);
+        });
+      } else spots.forEach(([x, y, z], k) => {
+        const mat = cfg.render === 'realistic' && !FINISHES[cfg.finish].card ? mkMat('person', { color: tones[k % tones.length] }) : M.person;
         if (mat !== M.person) mats[`person${k}`] = mat;
         const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 1.05, 4, 10), mat);
         body.position.set(x, y + 0.17 + 0.525, z);
@@ -771,6 +1112,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         g.add(body, head);
       });
     }
+    addParts(g, site.merge(), 'site', 0, { edges: !realistic });
     model.add(g);
   }
 
@@ -802,7 +1144,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     pocheMeshes.forEach((p) => { p.visible = cut !== null; });
     ceilings.forEach((c) => { c.visible = walking; });
     leaves.forEach((l) => { l.rotation.y = walking ? l.userData.rotWalk : l.userData.rotModel; l.position.copy(walking ? l.userData.posWalk : l.userData.posModel); });
-    walkFill.intensity = walking ? (cfg.lighting === 'night' ? 0.25 : cfg.render === 'realistic' ? 1.05 : 0.6) : 0;
+    walkFill.intensity = walking ? (cfg.lighting === 'night' ? 0.25 : cfg.render === 'realistic' ? (hq ? 0.35 : 1.05) : 0.6) : 0;
     if (model) model.traverse((o) => { if (o.name === 'person') o.visible = !walking; });
     if (mats.wall && cfg.render !== 'blueprint') {
       const x = cfg.xray < 1 && !walking;
@@ -965,6 +1307,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
 
   /* ---------- picking openings ---------- */
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  ray.layers.enable(1);
   let down = null;
   const pick = (e) => {
     const r = canvas.getBoundingClientRect();
@@ -1000,6 +1343,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     if (!w || !h) return;
     aspect = w / h;
     renderer.setSize(w, h, false);
+    if (composer) composer.setSize(w, h);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
   };
@@ -1010,8 +1354,12 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
   const v = new THREE.Vector3();
   let prev = performance.now();
   const loop = (now) => {
-    const dt = Math.min(0.05, (now - prev) / 1000);
+    const raw = (now - prev) / 1000, dt = Math.min(0.05, raw);
     prev = now;
+    if (hq && autoQuality && !aoOff && visible && !document.hidden) {
+      slow = raw > 0.07 && raw < 1 ? slow + 1 : Math.max(0, slow - 1);
+      if (slow > 40) { aoOff = true; renderer.setPixelRatio(1); if (composer) composer.setPixelRatio(1); resize(); }
+    }
     if (visible && !document.hidden && model) {
       if (grow < 1) { grow = Math.min(1, grow + dt / 1.3); model.scale.y = Math.max(0.0001, 1 - Math.pow(1 - grow, 3)); }
       if (walk.active) { tween = null; walk.update(dt); }
@@ -1023,7 +1371,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         if (tween.t >= 1) tween = null;
       }
       if (!walk.active) controls.update();
-      renderer.render(scene, camera);
+      draw();
       if (labelEls.length && walk.active) labelEls.forEach((l) => { l.el.style.opacity = 0; });
       else if (labelEls.length) {
         const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -1120,10 +1468,12 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     replay() { if (!reduced && model) grow = 0; },
     resetOpenings() { overrides.clear(); return analysis ? build() : null; },
     get analysis() { return analysis; },
+    /** draw-call and triangle counts of the last frame (for diagnostics) */
+    renderInfo: () => ({ ...renderer.info.render }),
     get source() { return source; },
     typeOf,
     snapshot() {
-      renderer.render(scene, camera);
+      draw();
       return new Promise((res) => canvas.toBlob(res, 'image/png'));
     },
     async exportGLB() {
