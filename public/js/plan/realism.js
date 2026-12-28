@@ -279,38 +279,23 @@ export const GradeShader = {
 };
 
 /**
- * The same sky as an equirectangular float texture — the form the path tracer samples
- * for image-based lighting (it importance-samples the bright sun from it).
+ * A calibrated sky for the path tracer, as an equirectangular float texture: a smooth zenith-to-horizon
+ * gradient over a darker ground, with no sun disc (direct sunlight comes from the scene's sun light),
+ * so the photo render keeps true colours.
  */
-export function skyEquirect(renderer, sunDir, mode, width = 1024) {
-  skyEnvironmentSetup(sunDir, mode);
-  const cubeRT = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
-  const cam = new THREE.CubeCamera(0.1, 2000, cubeRT);
-  cam.update(renderer, skyScene);
-  const h = width / 2;
-  const rt = new THREE.WebGLRenderTarget(width, h, { type: THREE.FloatType });
-  const mat = new THREE.ShaderMaterial({
-    uniforms: { cube: { value: cubeRT.texture } },
-    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-    fragmentShader: `uniform samplerCube cube; varying vec2 vUv;
-      void main() {
-        float phi = (vUv.x - 0.5) * 6.28318530718, theta = (vUv.y - 0.5) * 3.14159265359;
-        vec3 dir = vec3(sin(phi) * cos(theta), sin(theta), -cos(phi) * cos(theta));
-        gl_FragColor = vec4(textureCube(cube, dir).rgb, 1.0);
-      }`,
-    depthTest: false, depthWrite: false
-  });
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
-  const qs = new THREE.Scene(); qs.add(quad);
-  const prev = renderer.getRenderTarget(), prevTM = renderer.toneMapping;
-  renderer.toneMapping = THREE.NoToneMapping;
-  renderer.setRenderTarget(rt);
-  renderer.render(qs, new THREE.Camera());
-  const data = new Float32Array(width * h * 4);
-  renderer.readRenderTargetPixels(rt, 0, 0, width, h, data);
-  renderer.setRenderTarget(prev);
-  renderer.toneMapping = prevTM;
-  [cubeRT, rt, mat, quad.geometry].forEach((o) => o.dispose());
+export function skyEquirect(mode, width = 512) {
+  const h = width / 2, data = new Float32Array(width * h * 4);
+  const night = mode === 'night', golden = mode === 'golden';
+  const zen = night ? [0.012, 0.02, 0.045] : golden ? [0.42, 0.5, 0.68] : [0.36, 0.52, 0.85];
+  const hor = night ? [0.05, 0.06, 0.09] : golden ? [1.25, 0.88, 0.62] : [0.95, 1.0, 1.05];
+  const gnd = night ? [0.01, 0.01, 0.012] : golden ? [0.32, 0.26, 0.2] : [0.3, 0.31, 0.28];
+  for (let j = 0; j < h; j++) {
+    const y = Math.sin(((j + 0.5) / h - 0.5) * Math.PI);
+    let c;
+    if (y >= 0) { const t = Math.pow(y, 0.45); c = hor.map((v, k) => v + (zen[k] - v) * t); }
+    else { const t = Math.min(1, -y * 6); c = hor.map((v, k) => v * 0.6 + (gnd[k] - v * 0.6) * t); }
+    for (let i = 0; i < width; i++) { const o = (j * width + i) * 4; data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 1; }
+  }
   const t = new THREE.DataTexture(data, width, h, THREE.RGBAFormat, THREE.FloatType);
   t.mapping = THREE.EquirectangularReflectionMapping;
   t.colorSpace = THREE.LinearSRGBColorSpace;

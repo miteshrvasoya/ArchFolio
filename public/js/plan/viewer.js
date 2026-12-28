@@ -632,6 +632,58 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
   const TYPE_FLOOR = { bath: ['tileN', 0xe3e6e4], kitchen: ['stoneN', 0xdcd6cb], balcony: ['terrazzoN', 0xd2cbbd], utility: ['cementN', 0xcfcbc3],
     store: ['cementN', 0xcfcbc3], pooja: ['marbleN', 0xf1ede6] };
 
+  /**
+   * A clean copy of what is on screen for the path tracer: every visible mesh baked to world space, split
+   * into one mesh per material, with the same attributes everywhere (position, normal, uv, colour).
+   */
+  function photoScene(eq) {
+    const out = new THREE.Scene();
+    out.environment = eq; out.background = eq;
+    const shown = (o) => { for (let q = o; q; q = q.parent) if (!q.visible) return false; return true; };
+    scene.updateMatrixWorld(true);
+    const add = (geo, mat, m) => {
+      if (!mat || mat.visible === false || mat.colorWrite === false || mat.isMeshBasicMaterial || mat.isLineBasicMaterial) return;
+      let g = geo.index ? geo.toNonIndexed() : geo.clone();
+      Object.keys(g.attributes).forEach((k) => { if (!['position', 'normal', 'uv', 'color'].includes(k)) g.deleteAttribute(k); });
+      const n = g.attributes.position.count;
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+      if (!g.attributes.color) g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+      g.clearGroups();
+      g.applyMatrix4(m);
+      const mesh = new THREE.Mesh(g, mat);
+      out.add(mesh);
+    };
+    root.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || !shown(o) || hits.includes(o) || o.userData.poche) return;
+      const geo = o.geometry;
+      if (Array.isArray(o.material)) {
+        const groups = geo.groups.length ? geo.groups : [{ start: 0, count: Infinity, materialIndex: 0 }];
+        const src = geo.index ? geo.toNonIndexed() : geo;   // group ranges index the (now expanded) triangle list
+        groups.forEach((gr) => {
+          const mat = o.material[gr.materialIndex];
+          const start = gr.start, end = Math.min(gr.start + gr.count, src.attributes.position.count);
+          if (end <= start) return;
+          const part = new THREE.BufferGeometry();
+          Object.entries(src.attributes).forEach(([k, at]) => part.setAttribute(k, new THREE.BufferAttribute(at.array.slice(start * at.itemSize, end * at.itemSize), at.itemSize)));
+          add(part, mat, o.matrixWorld);
+          part.dispose();
+        });
+        if (src !== geo) src.dispose();
+      } else add(geo, o.material, o.matrixWorld);
+    });
+    // lights: the sun and any lamps that are on
+    [sun, ...lamps].forEach((l) => {
+      if (!l.visible || l.intensity <= 0) return;
+      const c = l.clone();
+      c.position.copy(l.getWorldPosition(new THREE.Vector3()));
+      if (l.isDirectionalLight) { c.target = new THREE.Object3D(); c.target.position.copy(l.target.getWorldPosition(new THREE.Vector3())); out.add(c.target); }
+      out.add(c);
+    });
+    out.updateMatrixWorld(true);
+    return out;
+  }
+
   /* ---------- model ---------- */
   function build() {
     if (model) { root.remove(model); disposeTree(model); }
@@ -1552,7 +1604,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
      * Photo render: a progressive, physically based path trace of the current view (exterior or walkthrough).
      * Light bounces between surfaces, glass refracts, fabrics and lacquer respond as they would in a photograph.
      */
-    async startPhoto({ samples = 600, onProgress } = {}) {
+    async startPhoto({ samples = 600, onProgress, tiles = 2 } = {}) {
       if (!analysis || tracer) return false;
       const { WebGLPathTracer } = await import('three-gpu-pathtracer');
       const saved = { cfg, background: scene.background, exposure: renderer.toneMappingExposure, controls: controls.enabled, labels: labelsEl ? labelsEl.style.visibility : '' };
@@ -1563,8 +1615,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       const hidden = [];
       root.traverse((o) => { if (o.visible && (o.isRectAreaLight || hits.includes(o) || o.userData.isEdge || o.userData.poche || o.isLine || o.isPoints)) { o.visible = false; hidden.push(o); } });
       // the path tracer lights the scene from an equirectangular sky (the live view uses a baked cube map)
-      const sunDir = sun.position.clone().sub(sun.target.position).normalize();
-      const eq = skyEquirect(renderer, sunDir, cfg.lighting);
+      const eq = skyEquirect(cfg.lighting);
       saved.environment = scene.environment;
       scene.environment = eq;
       scene.background = eq;
@@ -1572,7 +1623,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       controls.enabled = false;
       if (labelsEl) labelsEl.style.visibility = 'hidden';
       const pt = new WebGLPathTracer(renderer);
-      pt.tiles.set(2, 2);
+      pt.tiles.set(tiles, tiles);
       pt.bounces = walk.active ? 7 : 5;
       pt.filterGlossyFactor = 0.5;
       pt.minSamples = 0;
@@ -1580,7 +1631,8 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       pt.fadeDuration = 0;
       pt.dynamicLowRes = false;
       pt.textureSize.set(512, 512);
-      pt.setScene(scene, camera);
+      const ptScene = photoScene(eq);
+      pt.setScene(ptScene, camera);
       pt.maxSamples = samples;
       pt.onProgress = onProgress;
       pt.restore = () => {
@@ -1593,6 +1645,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
         if (labelsEl) labelsEl.style.visibility = saved.labels;
         if (cfg !== saved.cfg) { cfg = saved.cfg; build(); }
       };
+      pt.ptScene = ptScene;
       tracer = pt;
       return true;
     },
@@ -1604,7 +1657,8 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       const pt = tracer;
       tracer = null;
       pt.restore();
-      pt.dispose();
+      pt.ptScene.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
+      try { pt.dispose(); } catch { /* the library's dispose trips over buffers it never made; nothing is left running */ }
     },
     /** draw-call and triangle counts of the last frame (for diagnostics) */
     renderInfo: () => ({ ...renderer.info.render }),
