@@ -254,7 +254,7 @@ function skyEnvironmentSetup(sunDir, mode) {
   const u = sky.material.uniforms;
   const night = mode === 'night', golden = mode === 'golden';
   u.turbidity.value = golden ? 6 : night ? 2 : 3.2;
-  u.rayleigh.value = golden ? 2.6 : night ? 0.4 : 1.4;
+  u.rayleigh.value = golden ? 2.2 : night ? 0.4 : 0.9;
   u.mieCoefficient.value = golden ? 0.008 : 0.004;
   u.mieDirectionalG.value = 0.82;
   const d = sunDir.clone().normalize();

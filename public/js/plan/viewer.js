@@ -1208,6 +1208,11 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     pocheMeshes.forEach((p) => { p.visible = cut !== null; });
     ceilings.forEach((c) => { c.visible = walking; });
     windowLights.forEach((l) => { l.visible = walking && !tracer; });
+    // ultra: outdoors the sky lights the model; indoors a neutral fill, with daylight coming in through the windows
+    if (ultra && skyEnv && !tracer) {
+      scene.environment = walking ? envMap() : skyEnv;
+      scene.environmentIntensity = walking ? (cfg.lighting === 'night' ? 0.08 : 0.35) : cfg.lighting === 'night' ? 0.45 : cfg.lighting === 'golden' ? 0.32 : 0.26;
+    }
     leaves.forEach((l) => { l.rotation.y = walking ? l.userData.rotWalk : l.userData.rotModel; l.position.copy(walking ? l.userData.posWalk : l.userData.posModel); });
     walkFill.intensity = walking ? (cfg.lighting === 'night' ? 0.25 : cfg.render === 'realistic' ? (ultra ? 0.18 : hq ? 0.35 : 1.05) : 0.6) : 0;
     if (model) model.traverse((o) => { if (o.name === 'person') o.visible = !walking; });
