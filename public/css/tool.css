@@ -343,3 +343,13 @@ details[open] summary::after { content: "−"; }
   .photo-grid, .photo-board { grid-template-columns: 1fr; }
   .photo-dlg { padding: 1rem; }
 }
+
+/* photo render progress */
+.photo-run { position: absolute; left: 50%; bottom: 4.2rem; transform: translateX(-50%); z-index: 12; width: min(26rem, calc(100% - 2rem));
+  background: rgba(255, 255, 255, 0.96); border: 1px solid var(--ink); padding: 0.8rem 1rem; display: grid; gap: 0.5rem; }
+.photo-run[hidden] { display: none; }
+.photo-run-k { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; }
+.photo-run-bar { height: 4px; background: rgba(0, 0, 0, 0.1); }
+.photo-run-bar span { display: block; height: 100%; width: 0; background: var(--ink); transition: width 0.3s; }
+.photo-run-t { font-size: 0.85rem; }
+.photo-run-acts { display: flex; gap: 0.5rem; }

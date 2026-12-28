@@ -15,7 +15,12 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500&family=Montserrat:wght@300;400;500;600;700&family=Righteous&family=JetBrains+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="css/tool.css">
-<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+<script type="importmap">{ "imports": {
+  "three": "./vendor/three.module.min.js",
+  "three-mesh-bvh": "./vendor/three-mesh-bvh.module.js",
+  "three-gpu-pathtracer": "./vendor/three-gpu-pathtracer.module.js",
+  "three/examples/jsm/postprocessing/Pass.js": "./vendor/addons/postprocessing/Pass.js"
+} }</script>
 </head>
 <body class="app">
 <a class="skip" href="#canvas">Skip to the 3D view</a>
@@ -259,7 +264,8 @@
         <div class="field">
           <span class="field-k" id="qLbl">Graphics</span>
           <div class="seg" role="radiogroup" aria-labelledby="qLbl" id="qualitySeg">
-            <button type="button" role="radio" data-v="high" aria-checked="true">High</button>
+            <button type="button" role="radio" data-v="ultra" aria-checked="true">Ultra</button>
+            <button type="button" role="radio" data-v="high" aria-checked="false">High</button>
             <button type="button" role="radio" data-v="standard" aria-checked="false">Standard</button>
           </div>
         </div>
@@ -397,9 +403,21 @@
     <button type="button" data-view="front" title="Front elevation">Front</button>
     <button type="button" data-view="eye" title="Walk through the rooms at eye level">Walk</button>
     <span class="sep" aria-hidden="true"></span>
+    <button type="button" data-act="photo" title="Photo render: a path-traced, photo-real image of this view">Render</button>
     <button type="button" data-act="png" title="Download image (.png)">PNG</button>
     <button type="button" data-act="glb" title="Download 3D model (.glb)">GLB</button>
     <button type="button" data-act="fullscreen" title="Full screen" aria-label="Full screen">⛶</button>
+  </div>
+
+  <!-- ================= PHOTO RENDER ================= -->
+  <div class="photo-run" id="photoRun" role="status" aria-live="polite" hidden>
+    <div class="photo-run-k">Photo render</div>
+    <div class="photo-run-bar"><span id="photoRunBar"></span></div>
+    <div class="photo-run-t" id="photoRunText">Preparing the scene…</div>
+    <div class="photo-run-acts">
+      <button type="button" class="btn small primary" id="photoRunSave">Save image</button>
+      <button type="button" class="btn small" id="photoRunStop">Close</button>
+    </div>
   </div>
 
   <!-- ================= STATUS BAR ================= -->
