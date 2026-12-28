@@ -1577,6 +1577,16 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     },
     setSun(t) { sunT = t; if (cfg) applyLighting(); },
     setRoomType(i, type) { roomTypes[i] = type; return build(); },
+    /** the choices made on the plan itself (room types, doors/windows switched), for saving */
+    planState() { return { roomTypes: roomTypes.slice(), overrides: [...overrides] }; },
+    /** puts saved choices back on the plan that is loaded now */
+    restorePlan({ roomTypes: rt, overrides: ov } = {}) {
+      if (!analysis) return null;
+      if (Array.isArray(rt) && rt.length === analysis.rooms.length) roomTypes = rt.map((t, i) => (ROOM_TYPES[t] ? t : roomTypes[i]));
+      overrides.clear();
+      (ov || []).forEach(([k, v]) => overrides.set(k, v));
+      return build();
+    },
     /** apply a design from interior.js (or null to go back to the default furnishing) */
     setInterior(design) { interior = design || null; return analysis ? build() : null; },
     get interior() { return interior; },

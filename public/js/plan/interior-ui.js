@@ -324,8 +324,43 @@ ${rooms}
     });
   }
 
+  /** puts every control back in step with prefs and brief (after a project is opened) */
+  function syncControls() {
+    [['iStyles', 'style'], ['iBudget', 'budget'], ['iMood', 'mood']].forEach(([id, key]) =>
+      $(id).querySelectorAll('[role="radio"]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === String(prefs[key])))));
+    house.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(prefs.household.includes(b.dataset.v))));
+    $('iVastu').checked = prefs.vastu;
+    $('iNorth').value = prefs.north;
+    $('iNorthField').hidden = !prefs.vastu;
+    briefEl.value = brief;
+    $('iApply').checked = apply;
+    showParsed();
+  }
+
   /* ---------- hooks for the page ---------- */
   return {
+    /** everything needed to make the same design again */
+    getState() {
+      return { prefs: { ...prefs, household: [...prefs.household] }, brief, seed, apply, designed: !!design,
+        roomStyles: [...roomStyles], locked: [...locked] };
+    },
+    /** restores a saved state; designs the home again if it had been designed */
+    setState(s) {
+      if (!s || typeof s !== 'object') return;
+      const p = s.prefs || {};
+      ['budget', 'mood', 'style', 'north'].forEach((k) => { if (typeof p[k] === 'string') prefs[k] = p[k]; });
+      if (!STYLES[prefs.style] && prefs.style !== 'auto') prefs.style = 'auto';
+      prefs.vastu = !!p.vastu;
+      prefs.household = Array.isArray(p.household) ? p.household.filter((k) => HOUSEHOLD[k]) : [];
+      brief = String(s.brief || '');
+      seed = Number(s.seed) || 0;
+      apply = s.apply !== false;
+      roomStyles.clear(); (Array.isArray(s.roomStyles) ? s.roomStyles : []).forEach(([k, v]) => roomStyles.set(Number(k), v));
+      locked.clear(); (Array.isArray(s.locked) ? s.locked : []).forEach(([k, v]) => locked.set(Number(k), v));
+      save();
+      syncControls();
+      if (s.designed) generate();
+    },
     /** the plan or its room types changed */
     planChanged(reason) {
       if (reason !== 'type') { locked.clear(); roomStyles.clear(); }

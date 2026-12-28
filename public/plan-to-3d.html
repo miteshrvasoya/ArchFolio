@@ -89,8 +89,13 @@
       <div class="cta tight">
         <label class="btn primary" for="pFile">Upload a plan</label>
         <button type="button" class="btn" id="pSample">Try a sample</button>
+        <label class="btn" for="pProj">Open a project</label>
       </div>
-      <span class="empty-hint">or drop an image anywhere here · PNG, JPG, WebP, SVG</span>
+      <span class="empty-hint">or drop an image or a .archfolio project anywhere here · PNG, JPG, WebP, SVG</span>
+      <div class="recent" id="recent" hidden>
+        <h2 class="recent-k">Recent on this device</h2>
+        <ul id="recentList"></ul>
+      </div>
     </section>
     <div class="drop" id="drop" aria-hidden="true"><strong>Drop the plan to load it</strong></div>
   </div>
@@ -116,7 +121,18 @@
         <label class="btn primary small" for="pFile">Upload plan</label>
         <input type="file" id="pFile" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml" class="visually-hidden">
         <button type="button" class="btn small" id="pSample2">Sample</button>
+        <label class="btn small" for="pProj">Open project</label>
+        <input type="file" id="pProj" accept=".archfolio,application/json" class="visually-hidden">
       </div>
+      <fieldset class="group project" disabled>
+        <label class="field-k" for="pName">Project name</label>
+        <input type="text" id="pName" maxlength="80" autocomplete="off" placeholder="e.g. Shah residence, ground floor">
+        <div class="cta tight">
+          <button type="button" class="btn small primary" id="pSave">Save project file</button>
+          <button type="button" class="btn small" id="pShare">Share link</button>
+        </div>
+        <p class="help" id="pSaved">Kept on this device as you work. Save a file to move it to another computer or keep a copy.</p>
+      </fieldset>
       <figure class="detect" id="detectFig" hidden>
         <canvas id="detectCanvas" aria-label="The plan with detected walls, doors, windows and rooms overlaid"></canvas>
         <figcaption class="legend">

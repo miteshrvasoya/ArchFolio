@@ -1,6 +1,7 @@
 /* Plan → 3D page: settings dock, file handling, detection preview, rooms, export. */
 import { ROOM_TYPES } from './plan/furnish.js';
 import { initInterior } from './plan/interior-ui.js';
+import * as P from './plan/project.js';
 
 const $ = (id) => document.getElementById(id);
 const status = $('status');
@@ -32,7 +33,7 @@ const cfg = {
 const REANALYSE = new Set(['width', 'wallStyle', 'sensitivity', 'cleanup', 'maxOpening', 'exterior']);
 const LIVE = new Set(['section', 'sectionHeight', 'explode', 'xray', 'autoRotate', 'shadows']);
 
-let viewer = null, busy = false, fileName = '';
+let viewer = null, busy = false, fileName = '', projectId = null, shared = false;
 
 const say = (msg, error = false) => { status.textContent = msg; status.classList.toggle('is-error', error); };
 const webglOk = () => {
@@ -47,6 +48,7 @@ function change(key, value) {
   if (viewer && viewer.photoSamples !== undefined) closePhoto();
   cfg[key] = value;
   refreshUi();
+  touch();
   if (!viewer) return;
   const kind = REANALYSE.has(key) ? 'reanalyse' : LIVE.has(key) ? 'live' : 'configure';
   if (rank[kind] > rank[pending]) pending = kind;
@@ -267,6 +269,7 @@ window.addEventListener('resize', () => viewer && viewer.walk.active && viewer.w
 /* ---------- reporting ---------- */
 const m2 = (v) => `${Math.round(v).toLocaleString('en-IN')} m²`;
 function report(st) {
+  touch();
   if (!st) { say('No walls found. Raise “Line sensitivity”, lower “Ignore small details”, or try “As two lines”.', true); return; }
   drawDetection();
   describeDetection();
@@ -342,7 +345,7 @@ function renderRooms() {
 }
 
 /* ---------- loading ---------- */
-async function show(source, name) {
+async function show(source, name, project = null) {
   if (busy) return;
   busy = true;
   try {
@@ -358,8 +361,13 @@ async function show(source, name) {
     });
     if (new URLSearchParams(location.search).has('debug')) window.planViewer = viewer;
     fileName = name;
+    projectId = project ? project.id : P.newId();
+    if (!project) shared = false;
+    $('pName').value = name.replace(/\.[a-z0-9]+$/i, '');
+    if (project) applyCfg(project.cfg);
     refreshUi();
-    const st = viewer.load(source, cfg);
+    let st = viewer.load(source, cfg);
+    if (st && project) st = viewer.restorePlan(project.plan) || st;
     document.querySelectorAll('.dock fieldset').forEach((f) => { f.disabled = false; });
     $('rSun').disabled = false;
     document.body.classList.add('is-live');
@@ -368,6 +376,8 @@ async function show(source, name) {
     report(st);
     renderRooms();
     interior.planChanged('load');
+    if (project && project.interior) interior.setState(project.interior);
+    touch();
   } catch (err) {
     console.error(err);
     say(err.message === 'nogl' ? 'This browser cannot display 3D graphics (WebGL is unavailable).' : 'Sorry — a 3D model could not be made from that file.', true);
@@ -399,9 +409,132 @@ const main = $('tool');
   e.preventDefault();
   if (t === 'drop' || !main.contains(e.relatedTarget)) main.classList.remove('is-over');
 }));
-main.addEventListener('drop', (e) => handleFile(e.dataTransfer.files[0]));
+main.addEventListener('drop', (e) => { const f = e.dataTransfer.files[0]; if (f && /\.(archfolio|json)$/i.test(f.name)) openProjectFile(f); else handleFile(f); });
 
 refreshUi();
+
+/* ---------- projects: save, open, recent, share ---------- */
+const SEGS = { wallStyleSeg: 'wallStyle', exteriorSeg: 'exterior', modeSeg: 'mode', finishSeg: 'finish', storeySeg: 'storeys',
+  lightingSeg: 'lighting', renderSeg: 'render', bgSeg: 'background', detailSeg: 'detail' };
+const RANGES = { rWidth: ['width', 1], rSens: ['sensitivity', 0.01], rClean: ['cleanup', 0.01], rOpen: ['maxOpening', 1],
+  rHeight: ['wallHeight', 1], rSection: ['sectionHeight', 1], rExplode: ['explode', 1], rXray: ['xray', 0.01] };
+const KEEP_LOCAL = new Set(['quality', 'autoRotate']);   // the device decides these, not the file
+/** copies saved settings into cfg (only known keys of the same type) and updates every control */
+function applyCfg(saved) {
+  Object.entries(saved || {}).forEach(([k, v]) => { if (k in cfg && !KEEP_LOCAL.has(k) && typeof v === typeof cfg[k]) cfg[k] = v; });
+  Object.entries(SEGS).forEach(([id, k]) => $(id).querySelectorAll('[role="radio"]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === String(cfg[k])))));
+  Object.entries(RANGES).forEach(([id, [k, sc]]) => { $(id).value = cfg[k] / sc; });
+  document.querySelectorAll('#panel-elems input[data-k]').forEach((el) => { el.checked = !!cfg[el.dataset.k]; });
+  $('cSection').checked = cfg.section; $('cShadows').checked = cfg.shadows;
+}
+
+function currentProject() {
+  if (!viewer || !viewer.source) return null;
+  const { quality, autoRotate, ...saved } = cfg;
+  return { format: P.FORMAT, version: P.VERSION, id: projectId, name: ($('pName').value.trim() || fileName || 'Untitled plan').slice(0, 80),
+    savedAt: new Date().toISOString(), image: P.imageData(viewer.source), cfg: saved,
+    plan: viewer.planState(), interior: interior.getState() };
+}
+
+let saveTimer = 0, lastImage = { src: null, url: '' };
+function touch() {
+  if (!viewer || !viewer.source || shared) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(keepRecent, 2500);
+}
+async function keepRecent() {
+  try {
+    if (lastImage.src !== viewer.source) lastImage = { src: viewer.source, url: P.imageData(viewer.source) };
+    const p = currentProject();
+    p.image = lastImage.url;
+    let thumb = null;
+    try { const b = await viewer.snapshot(); const bm = await createImageBitmap(b); thumb = P.thumbnail(bm); bm.close(); } catch { /* no thumbnail */ }
+    await P.saveRecent(p, thumb);
+    $('pSaved').textContent = `Kept on this device at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Save a file to move it to another computer or keep a copy.`;
+  } catch (err) { console.warn('recent projects unavailable', err); }
+}
+
+async function openProject(p) {
+  if (viewer && viewer.photoSamples !== undefined) closePhoto();
+  const img = await P.loadImage(p.image);
+  await show(img, p.name, p);
+}
+async function openProjectFile(file) {
+  if (!file) return;
+  try { shared = false; await openProject(await P.fromFile(file)); }
+  catch (err) {
+    console.error(err);
+    say(err.message === 'newer version' ? 'That project was saved by a newer version of this tool — reload the page and try again.' : 'That file is not an ArchFolio project (.archfolio).', true);
+  }
+}
+$('pProj').addEventListener('change', (e) => { openProjectFile(e.target.files[0]); e.target.value = ''; });
+$('pName').addEventListener('input', () => { if (viewer && viewer.source) { fileName = $('pName').value.trim() || fileName; touch(); } });
+$('pSave').addEventListener('click', () => {
+  const p = currentProject();
+  if (!p) return;
+  download(P.toBlob(p), P.fileName(p));
+  say('Project saved as a file. Open it here later with “Open project”.');
+});
+$('pShare').addEventListener('click', async () => {
+  const p = currentProject();
+  if (!p) return;
+  const b = $('pShare');
+  b.disabled = true;
+  try {
+    const link = await P.shareLink(p);
+    if (!link) {
+      say('This plan is too large for a link — send the project file instead (Save project file).', true);
+      if (navigator.canShare && navigator.canShare({ files: [new File([P.toBlob(p)], P.fileName(p))] })) {
+        await navigator.share({ files: [new File([P.toBlob(p)], P.fileName(p), { type: 'application/json' })], title: p.name }).catch(() => {});
+      }
+      return;
+    }
+    if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ url: link, title: p.name }).catch(() => {});
+    else { await navigator.clipboard.writeText(link); say('Share link copied. Anyone with it sees this model; the plan travels inside the link, not through a server.'); }
+  } catch (err) { console.error(err); say('The link could not be made. Save a project file instead.', true); }
+  finally { b.disabled = false; }
+});
+
+/* recent list on the start screen */
+async function renderRecent() {
+  let list = [];
+  try { list = await P.listRecent(); } catch { /* private mode or no storage */ }
+  const box = $('recent'), ul = $('recentList');
+  box.hidden = !list.length;
+  ul.innerHTML = '';
+  const fmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  list.forEach((r) => {
+    const li = document.createElement('li');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.innerHTML = `${r.thumb ? `<img alt="" src="${r.thumb}">` : '<span class="ph"></span>'}<b></b><small></small>`;
+    open.querySelector('b').textContent = r.name;
+    open.querySelector('small').textContent = fmt.format(new Date(r.savedAt));
+    open.addEventListener('click', async () => {
+      try { const p = await P.getRecent(r.id); if (p) { shared = false; await openProject(p); } }
+      catch (err) { console.error(err); say('That project could not be opened.', true); }
+    });
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'del'; del.textContent = '×';
+    del.setAttribute('aria-label', `Remove ${r.name} from this device`);
+    del.addEventListener('click', async () => { await P.deleteRecent(r.id); renderRecent(); });
+    li.append(open, del);
+    ul.appendChild(li);
+  });
+}
+renderRecent();
+
+/* a share link opens its project; changes stay on this device and are not kept in the recent list until saved */
+(async () => {
+  try {
+    const p = await P.fromHash();
+    if (!p) return;
+    shared = true;
+    await openProject(p);
+    say(`Shared project: ${p.name}. Changes stay on this device — save a project file to keep them.`);
+    history.replaceState(null, '', location.pathname + location.search);
+  } catch (err) { console.error(err); say('That share link is damaged or incomplete — ask for it again, or for the project file.', true); }
+})();
 
 /* ---------- photo render (path traced) ---------- */
 let photoOpen = false;

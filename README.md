@@ -48,6 +48,11 @@ route accepts any share token.)
 - **Render** (view toolbar) makes a photo-real, path-traced image of the current view — outside or inside a
   room — with `three-gpu-pathtracer` 0.0.23 and `three-mesh-bvh` 0.8.3 (MIT, vendored in `public/vendor/`,
   mapped in the page's import map). It refines over a minute or two; **Save image** downloads it at any time.
+- **Projects** (`public/js/plan/project.js`): everything about a plan — the image, every setting, room types,
+  doors/windows switched by hand and the interior brief — is one object. It is kept automatically in this
+  browser's recent list (IndexedDB, last 12, shown on the start screen), saved and opened as a `.archfolio`
+  file, or packed into a **Share link**: the project deflated into the link's `#fragment`, so it never reaches a
+  server. Plans too large for a link (about 120 KB packed) are sent as the file instead.
 
 ## Dashboard code
 
