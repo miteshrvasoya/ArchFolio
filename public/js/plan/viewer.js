@@ -1619,7 +1619,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       saved.environment = scene.environment;
       scene.environment = eq;
       scene.background = eq;
-      renderer.toneMappingExposure = walk.active ? 1.7 : 1.05;
+      renderer.toneMappingExposure = walk.active ? 2.6 : 1.05;
       controls.enabled = false;
       if (labelsEl) labelsEl.style.visibility = 'hidden';
       const pt = new WebGLPathTracer(renderer);
