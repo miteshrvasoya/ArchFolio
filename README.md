@@ -40,6 +40,14 @@ route accepts any share token.)
   environment light and ambient occlusion (three.js `GTAOPass`, vendored in `public/vendor/addons/`); it
   turns ambient occlusion off by itself on devices that cannot keep up. **Furniture & site: Simple blocks**
   brings back the plain massing.
+- **Graphics: Ultra** (default on desktop) uses `public/js/plan/realism.js`: physically based materials per
+  surface family (fabric sheen, lacquer and stone clearcoat, brushed metal, glass with transmission), relief
+  (normal/roughness) maps generated procedurally or derived from the floor/wall textures, daylight from a
+  physical sky (`Sky` addon) baked to an environment map, 4K sun shadows, bloom and a light grade. In the
+  walkthrough every outside window also casts soft daylight into the room (area lights).
+- **Render** (view toolbar) makes a photo-real, path-traced image of the current view — outside or inside a
+  room — with `three-gpu-pathtracer` 0.0.23 and `three-mesh-bvh` 0.8.3 (MIT, vendored in `public/vendor/`,
+  mapped in the page's import map). It refines over a minute or two; **Save image** downloads it at any time.
 
 ## Dashboard code
 

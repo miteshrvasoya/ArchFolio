@@ -14,6 +14,9 @@ import { EffectComposer } from '../../vendor/addons/postprocessing/EffectCompose
 import { RenderPass } from '../../vendor/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from '../../vendor/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from '../../vendor/addons/postprocessing/OutputPass.js';
+import { UnrealBloomPass } from '../../vendor/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from '../../vendor/addons/postprocessing/ShaderPass.js';
+import { physical, skyEnvironment, skyEquirect, GradeShader } from './realism.js';
 import { mergeGeometries } from '../../vendor/addons/utils/BufferGeometryUtils.js';
 import { itemParts, hasModel, plantParts, tableLampParts, pendantParts, curtainParts, treeParts, shrubParts, carParts, personParts,
   bollardParts, gateParts } from './models.js';
@@ -211,7 +214,20 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 3000);
   // "high" graphics: physically based materials lit by a studio environment, with ambient occlusion
-  let hq = false, envTex = null, composer = null, gtao = null;
+  let hq = false, ultra = false, envTex = null, composer = null, gtao = null, bloom = null, grade = null, skyEnv = null, skyKey = '';
+  let tracer = null;
+  // soft daylight through each outside window (area lights), for Ultra walkthroughs; the LTC tables load on first use
+  let areaReady = false, areaLoading = false;
+  const windowLights = [];
+  function ensureAreaLights() {
+    if (areaReady || areaLoading) return;
+    areaLoading = true;
+    import('../../vendor/addons/lights/RectAreaLightUniformsLib.js').then(({ RectAreaLightUniformsLib }) => {
+      RectAreaLightUniformsLib.init();
+      areaReady = true;
+      if (analysis && ultra) build();
+    }).catch(() => {});
+  }   // the path tracer while a photo render is running
   // on a device that cannot keep up, ambient occlusion steps aside and the pixel ratio drops (not in ?debug test runs)
   let aoOff = false, slow = 0;
   const autoQuality = !/[?&]debug/.test(location.search);
@@ -230,13 +246,25 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, radiusExponent: 1, rings: 2, samples: 16 });
     gtao.blendIntensity = 0.85;
     composer.addPass(gtao);
+    bloom = new UnrealBloomPass(new THREE.Vector2(sz.x, sz.y), 0.3, 0.6, 0.92);
+    composer.addPass(bloom);
     composer.addPass(new OutputPass());
+    grade = new ShaderPass(GradeShader);
+    composer.addPass(grade);
     return composer;
   }
   function draw() {
     if (hq) {
       ensureComposer();
       gtao.enabled = !aoOff && !(cfg && cfg.xray < 1 && !walk.active);
+      bloom.enabled = grade.enabled = ultra;
+      if (ultra) {
+        const night = cfg.lighting === 'night';
+        // only true highlights bloom: lamps, the sun's glint on glass and lacquer
+        bloom.strength = night ? 0.55 : 0.18;
+        bloom.threshold = night ? 0.85 : 1.6;
+        grade.uniforms.vignette.value = walk.active ? 0.38 : 0.24;
+      }
       composer.render();
     } else renderer.render(scene, camera);
   }
@@ -360,7 +388,12 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     }
     // physically based materials for the high-quality look
     hq = cfg.quality !== 'standard' && rs === 'realistic';
-    if (hq) Object.keys(mats).forEach((k) => { if (mats[k].isMeshLambertMaterial) { const m = toStd(mats[k], k); mats[k].dispose(); mats[k] = m; } });
+    ultra = hq && cfg.quality === 'ultra' && !F.card;
+    if (ultra) ensureAreaLights();
+    if (hq) Object.keys(mats).forEach((k) => { if (mats[k].isMeshLambertMaterial) { const m = ultra ? physical(mats[k], k) : toStd(mats[k], k); mats[k].dispose(); mats[k] = m; } });
+    // ultra: finer, softer shadows
+    const want = ultra ? 4096 : 2048;
+    if (sun.shadow.mapSize.x !== want) { sun.shadow.mapSize.set(want, want); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
     // x-ray
     if (cfg.xray < 1) {
       mats.wall.transparent = true; mats.wall.opacity = Math.min(mats.wall.opacity, cfg.xray); mats.wall.depthWrite = false;
@@ -379,7 +412,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
   function mkMat(key, params) {
     const m = new THREE.MeshLambertMaterial(params);
     if (!hq) return m;
-    const s = toStd(m, key); m.dispose(); return s;
+    const s = ultra ? physical(m, key) : toStd(m, key); m.dispose(); return s;
   }
 
   /* ---------- lights / background ---------- */
@@ -419,10 +452,21 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     scene.environmentIntensity = night ? 0.12 : golden ? 0.45 : 0.6;
     if (hq) { hemi.intensity *= night ? 0.8 : 0.5; sun.intensity *= 1.25; }
     sun.shadow.radius = hq ? 3 : 1;
+    if (ultra) {
+      // a physical sky, baked for this sun, lights the scene: blue fill from above, warm bounce near the horizon
+      const key = `${cfg.lighting}|${t.toFixed(2)}`;
+      if (key !== skyKey) { if (skyEnv) skyEnv.dispose(); skyEnv = skyEnvironment(pmrem, dir, cfg.lighting); skyKey = key; }
+      scene.environment = skyEnv;
+      scene.environmentIntensity = night ? 0.45 : golden ? 0.32 : 0.26;
+      hemi.intensity *= night ? 0.6 : 0.35;
+      sun.intensity *= night ? 1 : 1.35;
+      renderer.toneMappingExposure = night ? 1.1 : 1.0;
+    }
 
     if (skyTex) { skyTex.dispose(); skyTex = null; }
     if (cfg.render === 'blueprint') scene.background = new THREE.Color(0x17395c);
     else if (night) { skyTex = skyTexture('#0b1220', '#26324a'); scene.background = skyTex; }
+    else if (cfg.background === 'sky' && ultra) scene.background = skyEnv;
     else if (cfg.background === 'sky') { skyTex = golden ? skyTexture('#f3c99a', '#fbeee0') : skyTexture('#bcd3e6', '#f4f6f2'); scene.background = skyTex; }
     else scene.background = null;
   }
@@ -526,7 +570,16 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
           let g = geo;
           if (g.index) { g = geo.toNonIndexed(); geo.dispose(); }
           Object.keys(g.attributes).forEach((k) => { if (!KEEP.has(k)) g.deleteAttribute(k); });
-          if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+          {
+            const pos = g.attributes.position, nrm = g.attributes.normal, n = pos.count, uv = new Float32Array(n * 2);
+            for (let i = 0; i < n; i++) {
+              const ax = Math.abs(nrm.getX(i)), ay = Math.abs(nrm.getY(i)), az = Math.abs(nrm.getZ(i));
+              if (ay >= ax && ay >= az) { uv[i * 2] = pos.getX(i); uv[i * 2 + 1] = pos.getZ(i); }
+              else if (ax >= az) { uv[i * 2] = pos.getZ(i); uv[i * 2 + 1] = pos.getY(i); }
+              else { uv[i * 2] = pos.getX(i); uv[i * 2 + 1] = pos.getY(i); }
+            }
+            g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+          }
           g.applyMatrix4(_m4);
           const c = tint && tint(role);
           let key = role;
@@ -579,10 +632,62 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
   const TYPE_FLOOR = { bath: ['tileN', 0xe3e6e4], kitchen: ['stoneN', 0xdcd6cb], balcony: ['terrazzoN', 0xd2cbbd], utility: ['cementN', 0xcfcbc3],
     store: ['cementN', 0xcfcbc3], pooja: ['marbleN', 0xf1ede6] };
 
+  /**
+   * A clean copy of what is on screen for the path tracer: every visible mesh baked to world space, split
+   * into one mesh per material, with the same attributes everywhere (position, normal, uv, colour).
+   */
+  function photoScene(eq) {
+    const out = new THREE.Scene();
+    out.environment = eq; out.background = eq;
+    const shown = (o) => { for (let q = o; q; q = q.parent) if (!q.visible) return false; return true; };
+    scene.updateMatrixWorld(true);
+    const add = (geo, mat, m) => {
+      if (!mat || mat.visible === false || mat.colorWrite === false || mat.isMeshBasicMaterial || mat.isLineBasicMaterial) return;
+      let g = geo.index ? geo.toNonIndexed() : geo.clone();
+      Object.keys(g.attributes).forEach((k) => { if (!['position', 'normal', 'uv', 'color'].includes(k)) g.deleteAttribute(k); });
+      const n = g.attributes.position.count;
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+      if (!g.attributes.color) g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+      g.clearGroups();
+      g.applyMatrix4(m);
+      const mesh = new THREE.Mesh(g, mat);
+      out.add(mesh);
+    };
+    root.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || !shown(o) || hits.includes(o) || o.userData.poche) return;
+      const geo = o.geometry;
+      if (Array.isArray(o.material)) {
+        const groups = geo.groups.length ? geo.groups : [{ start: 0, count: Infinity, materialIndex: 0 }];
+        const src = geo.index ? geo.toNonIndexed() : geo;   // group ranges index the (now expanded) triangle list
+        groups.forEach((gr) => {
+          const mat = o.material[gr.materialIndex];
+          const start = gr.start, end = Math.min(gr.start + gr.count, src.attributes.position.count);
+          if (end <= start) return;
+          const part = new THREE.BufferGeometry();
+          Object.entries(src.attributes).forEach(([k, at]) => part.setAttribute(k, new THREE.BufferAttribute(at.array.slice(start * at.itemSize, end * at.itemSize), at.itemSize)));
+          add(part, mat, o.matrixWorld);
+          part.dispose();
+        });
+        if (src !== geo) src.dispose();
+      } else add(geo, o.material, o.matrixWorld);
+    });
+    // lights: the sun and any lamps that are on
+    [sun, ...lamps].forEach((l) => {
+      if (!l.visible || l.intensity <= 0) return;
+      const c = l.clone();
+      c.position.copy(l.getWorldPosition(new THREE.Vector3()));
+      if (l.isDirectionalLight) { c.target = new THREE.Object3D(); c.target.position.copy(l.target.getWorldPosition(new THREE.Vector3())); out.add(c.target); }
+      out.add(c);
+    });
+    out.updateMatrixWorld(true);
+    return out;
+  }
+
   /* ---------- model ---------- */
   function build() {
     if (model) { root.remove(model); disposeTree(model); }
-    hits.length = 0; storeyGroups.length = 0; pocheMeshes.length = 0; ceilings.length = 0; leaves.length = 0;
+    hits.length = 0; windowLights.length = 0; storeyGroups.length = 0; pocheMeshes.length = 0; ceilings.length = 0; leaves.length = 0;
     buildMaterials();
     const A = analysis, F = FINISHES[cfg.finish], M = mats;
     const cell = A.cell;
@@ -703,6 +808,16 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
               if (along) frames.add(x0, x1, y0 + yy, y0 + yy + 0.05, mz - 0.04, mz + 0.04);
               else frames.add(mx - 0.04, mx + 0.04, y0 + yy, y0 + yy + 0.05, z0, z1);
             });
+            if (ultra && areaReady && op.exterior && cfg.lighting !== 'night') {
+              const inn = op.swing, gl = cfg.lighting === 'golden';
+              const wl = new THREE.RectAreaLight(gl ? 0xffd2a0 : 0xe4ecff, gl ? 3.2 : 4.2, L * 0.92, gTop - sill);
+              const cy = y0 + (sill + gTop) / 2;
+              if (along) { const zf = (inn > 0 ? z1 : z0) + inn * 0.02; wl.position.set(mx, cy, zf); wl.lookAt(mx, cy, zf + inn); }
+              else { const xf = (inn > 0 ? x1 : x0) + inn * 0.02; wl.position.set(xf, cy, mz); wl.lookAt(xf + inn, cy, mz); }
+              wl.visible = false;
+              windowLights.push(wl);
+              g.add(wl);
+            }
             // curtains on the room side of outside windows, drawn back to either side
             const rid = op.roomA || op.roomB;
             if (detailed && op.exterior && H - sill > 0.6 && !['bath', 'kitchen', 'store', 'utility'].includes(roomTypes[rid - 1])) {
@@ -941,6 +1056,7 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       const S = Math.max(fx1 - fx0, fz1 - fz0) + off * 2 + 20;
       const lawn = new THREE.Mesh(new THREE.BoxGeometry(S, 0.1, S).translate(0, -0.17, 0), M.lawn);
       M.lawn.map && M.lawn.map.repeat.set(S / 2, S / 2);
+      if (M.lawn.normalMap) { M.lawn.normalMap = M.lawn.normalMap.clone(); M.lawn.normalMap.repeat.set(S / 0.7, S / 0.7); M.lawn.normalMap.needsUpdate = true; }
       lawn.receiveShadow = true; lawn.name = 'lawn';
       g.add(lawn);
       const pb = new BoxBatch();
@@ -1143,8 +1259,14 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     clipPlane.constant = cut === null ? 1e6 : cut;
     pocheMeshes.forEach((p) => { p.visible = cut !== null; });
     ceilings.forEach((c) => { c.visible = walking; });
+    windowLights.forEach((l) => { l.visible = walking && !tracer; });
+    // ultra: outdoors the sky lights the model; indoors a neutral fill, with daylight coming in through the windows
+    if (ultra && skyEnv && !tracer) {
+      scene.environment = walking ? envMap() : skyEnv;
+      scene.environmentIntensity = walking ? (cfg.lighting === 'night' ? 0.08 : 0.35) : cfg.lighting === 'night' ? 0.45 : cfg.lighting === 'golden' ? 0.32 : 0.26;
+    }
     leaves.forEach((l) => { l.rotation.y = walking ? l.userData.rotWalk : l.userData.rotModel; l.position.copy(walking ? l.userData.posWalk : l.userData.posModel); });
-    walkFill.intensity = walking ? (cfg.lighting === 'night' ? 0.25 : cfg.render === 'realistic' ? (hq ? 0.35 : 1.05) : 0.6) : 0;
+    walkFill.intensity = walking ? (cfg.lighting === 'night' ? 0.25 : cfg.render === 'realistic' ? (ultra ? 0.18 : hq ? 0.35 : 1.05) : 0.6) : 0;
     if (model) model.traverse((o) => { if (o.name === 'person') o.visible = !walking; });
     if (mats.wall && cfg.render !== 'blueprint') {
       const x = cfg.xray < 1 && !walking;
@@ -1161,13 +1283,15 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     const rooms = analysis ? analysis.rooms.map((r, i) => ({ r, i })).filter(({ i }) => roomTypes[i] !== 'empty').sort((a, b) => b.r.area - a.r.area) : [];
     lamps.forEach((l, i) => {
       const it = rooms[i];
-      if (!night || !it) { l.intensity = 0; return; }
+      if (!night || !it) { l.intensity = 0; l.castShadow = false; return; }
       const A = analysis;
       l.position.set((it.r.lx + 0.5 - A.cx) * A.cell, yBase + Math.min(H - 0.5, (cut ?? 99) - 0.2), (it.r.ly + 0.5 - A.cy) * A.cell);
       l.intensity = clamp(it.r.area * 0.9, 6, 22);
       const dz = interior && interior.rooms[it.i];
       if (dz) { const [r, g, b] = kelvinRgb(dz.kelvin); l.color.setRGB(r, g, b * 0.92, THREE.SRGBColorSpace); } else l.color.set(0xffc98a);
       l.distance = Math.sqrt(it.r.area) * 2.2 + 2;
+      l.castShadow = ultra && i < 2;
+      if (l.castShadow) { l.shadow.mapSize.set(512, 512); l.shadow.bias = -0.002; l.shadow.radius = 4; }
     });
   }
   function labelStorey() {
@@ -1360,6 +1484,14 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
       slow = raw > 0.07 && raw < 1 ? slow + 1 : Math.max(0, slow - 1);
       if (slow > 40) { aoOff = true; renderer.setPixelRatio(1); if (composer) composer.setPixelRatio(1); resize(); }
     }
+    if (tracer) {
+      if (tracer.samples < tracer.maxSamples) {
+        tracer.renderSample();
+        if (tracer.onProgress) tracer.onProgress(Math.floor(tracer.samples), tracer.maxSamples);
+      }
+      requestAnimationFrame(loop);
+      return;
+    }
     if (visible && !document.hidden && model) {
       if (grow < 1) { grow = Math.min(1, grow + dt / 1.3); model.scale.y = Math.max(0.0001, 1 - Math.pow(1 - grow, 3)); }
       if (walk.active) { tween = null; walk.update(dt); }
@@ -1468,12 +1600,72 @@ export function createPlanViewer(canvas, { labelsEl, onPick, mapCanvas, onWalk }
     replay() { if (!reduced && model) grow = 0; },
     resetOpenings() { overrides.clear(); return analysis ? build() : null; },
     get analysis() { return analysis; },
+    /**
+     * Photo render: a progressive, physically based path trace of the current view (exterior or walkthrough).
+     * Light bounces between surfaces, glass refracts, fabrics and lacquer respond as they would in a photograph.
+     */
+    async startPhoto({ samples = 600, onProgress, tiles = 2 } = {}) {
+      if (!analysis || tracer) return false;
+      const { WebGLPathTracer } = await import('three-gpu-pathtracer');
+      const saved = { cfg, background: scene.background, exposure: renderer.toneMappingExposure, controls: controls.enabled, labels: labelsEl ? labelsEl.style.visibility : '' };
+      if (cfg.quality !== 'ultra' || cfg.render !== 'realistic' || cfg.detail === 'simple' || FINISHES[cfg.finish].card) {
+        cfg = { ...cfg, quality: 'ultra', render: 'realistic', detail: 'detailed', finish: FINISHES[cfg.finish].card ? 'plaster' : cfg.finish };
+        build();
+      }
+      const hidden = [];
+      root.traverse((o) => { if (o.visible && (o.isRectAreaLight || hits.includes(o) || o.userData.isEdge || o.userData.poche || o.isLine || o.isPoints)) { o.visible = false; hidden.push(o); } });
+      // the path tracer lights the scene from an equirectangular sky (the live view uses a baked cube map)
+      const eq = skyEquirect(cfg.lighting);
+      saved.environment = scene.environment;
+      scene.environment = eq;
+      scene.background = eq;
+      renderer.toneMappingExposure = walk.active ? 2.6 : 1.05;
+      controls.enabled = false;
+      if (labelsEl) labelsEl.style.visibility = 'hidden';
+      const pt = new WebGLPathTracer(renderer);
+      pt.tiles.set(tiles, tiles);
+      pt.bounces = walk.active ? 7 : 5;
+      pt.filterGlossyFactor = 0.5;
+      pt.minSamples = 0;
+      pt.renderDelay = 0;
+      pt.fadeDuration = 0;
+      pt.dynamicLowRes = false;
+      pt.textureSize.set(512, 512);
+      const ptScene = photoScene(eq);
+      pt.setScene(ptScene, camera);
+      pt.maxSamples = samples;
+      pt.onProgress = onProgress;
+      pt.restore = () => {
+        hidden.forEach((o) => { o.visible = true; });
+        scene.background = saved.background;
+        scene.environment = saved.environment;
+        eq.dispose();
+        renderer.toneMappingExposure = saved.exposure;
+        controls.enabled = saved.controls;
+        if (labelsEl) labelsEl.style.visibility = saved.labels;
+        if (cfg !== saved.cfg) { cfg = saved.cfg; build(); }
+      };
+      pt.ptScene = ptScene;
+      tracer = pt;
+      return true;
+    },
+    /** the photo so far, as a PNG (the canvas holds the path-traced image while a render is open) */
+    photoBlob() { return new Promise((res) => canvas.toBlob(res, 'image/png')); },
+    get photoSamples() { return tracer ? Math.floor(tracer.samples) : 0; },
+    stopPhoto() {
+      if (!tracer) return;
+      const pt = tracer;
+      tracer = null;
+      pt.restore();
+      pt.ptScene.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
+      try { pt.dispose(); } catch { /* the library's dispose trips over buffers it never made; nothing is left running */ }
+    },
     /** draw-call and triangle counts of the last frame (for diagnostics) */
     renderInfo: () => ({ ...renderer.info.render }),
     get source() { return source; },
     typeOf,
     snapshot() {
-      draw();
+      if (!tracer) draw();
       return new Promise((res) => canvas.toBlob(res, 'image/png'));
     },
     async exportGLB() {

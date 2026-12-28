@@ -27,7 +27,7 @@ const cfg = {
   lighting: 'day', render: 'realistic', background: 'studio', shadows: true,
   section: false, sectionHeight: 1.2, explode: 0, xray: 1, autoRotate: false,
   // graphics: physically based + ambient occlusion on capable screens; detailed furniture models
-  quality: window.matchMedia('(max-width: 760px), (pointer: coarse)').matches ? 'standard' : 'high', detail: 'detailed'
+  quality: window.matchMedia('(max-width: 760px), (pointer: coarse)').matches ? 'standard' : 'ultra', detail: 'detailed'
 };
 const REANALYSE = new Set(['width', 'wallStyle', 'sensitivity', 'cleanup', 'maxOpening', 'exterior']);
 const LIVE = new Set(['section', 'sectionHeight', 'explode', 'xray', 'autoRotate', 'shadows']);
@@ -44,6 +44,7 @@ const webglOk = () => {
 let raf = 0, pending = 'live';
 const rank = { live: 0, configure: 1, reanalyse: 2 };
 function change(key, value) {
+  if (viewer && viewer.photoSamples !== undefined) closePhoto();
   cfg[key] = value;
   refreshUi();
   if (!viewer) return;
@@ -186,6 +187,7 @@ $('vtools').addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (!b || !viewer) return;
   if (b.dataset.view) { viewer.view(b.dataset.view); return; }
+  if (b.dataset.act === 'photo') { openPhoto(); return; }
   if (b.dataset.act === 'png') download(await viewer.snapshot(), `${base()}-${cfg.mode}.png`);
   if (b.dataset.act === 'glb') {
     b.disabled = true; say('Preparing 3D model…');
@@ -400,3 +402,39 @@ const main = $('tool');
 main.addEventListener('drop', (e) => handleFile(e.dataTransfer.files[0]));
 
 refreshUi();
+
+/* ---------- photo render (path traced) ---------- */
+let photoOpen = false;
+async function openPhoto() {
+  if (!viewer || photoOpen) return;
+  photoOpen = true;
+  $('photoRun').hidden = false;
+  $('photoRunText').textContent = 'Preparing the scene — building the light-transport structure…';
+  $('photoRunBar').style.width = '0%';
+  try {
+    const ok = await viewer.startPhoto({
+      samples: 600,
+      onProgress: (n, max) => {
+        $('photoRunBar').style.width = `${Math.round((n / max) * 100)}%`;
+        $('photoRunText').textContent = n >= max ? `Finished · ${n} samples per pixel` : `Tracing light · ${n} / ${max} samples — the image sharpens as it runs; save at any time`;
+      }
+    });
+    if (!ok) closePhoto();
+    else say('Photo render running. Light is traced bounce by bounce, so the image clears up over a minute or two.');
+  } catch (err) {
+    console.error(err);
+    closePhoto();
+    say('Photo render is not supported on this device (it needs WebGL 2 with float textures).', true);
+  }
+}
+function closePhoto() {
+  if (!photoOpen) return;
+  photoOpen = false;
+  $('photoRun').hidden = true;
+  viewer.stopPhoto();
+}
+$('photoRunStop').addEventListener('click', closePhoto);
+$('photoRunSave').addEventListener('click', async () => {
+  download(await viewer.photoBlob(), `${base()}-render-${viewer.photoSamples}spp.png`);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && photoOpen) closePhoto(); });
